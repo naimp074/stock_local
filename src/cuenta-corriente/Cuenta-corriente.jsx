@@ -20,8 +20,7 @@ import {
   obtenerSiguienteNumeroFactura,
   generarFacturaClientePagado,
 } from '../services/cuentasService';
-import { listarProductos } from '../services/productosService';
-import { supabase } from '../lib/supabaseClient';
+import { listarProductos, actualizarProducto } from '../services/productosService';
 import Importador from './Importador';
 
 const CuentaCorriente = () => {
@@ -209,23 +208,16 @@ const CuentaCorriente = () => {
       });
 
       // Descontar stock de cada producto
+      const productos = await listarProductos();
       for (const item of itemsCompra) {
-        const { data: prod, error: e1 } = await supabase
-          .from('productos')
-          .select('cantidad')
-          .eq('id', item.id)
-          .single();
-        
-        if (e1) throw e1;
+        const producto = productos.find(p => p.id === item.id);
+        if (!producto) continue;
 
-        const nuevaCantidad = Math.max(0, Number(prod?.cantidad || 0) - item.cantidad);
-
-        const { error: e2 } = await supabase
-          .from('productos')
-          .update({ cantidad: nuevaCantidad })
-          .eq('id', item.id);
-        
-        if (e2) throw e2;
+        const nuevaCantidad = Math.max(0, Number(producto.cantidad || 0) - item.cantidad);
+        await actualizarProducto(producto.id, {
+          ...producto,
+          cantidad: nuevaCantidad
+        });
       }
 
       // Limpiar formulario

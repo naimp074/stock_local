@@ -45,7 +45,7 @@ export default function Login() {
           <Button type="submit" disabled={loading}>{loading ? 'Ingresando…' : 'Ingresar'}</Button>
         </Form>
         <div className="mt-3 text-muted" style={{fontSize:12}}>
-          Probá con tu usuario de Supabase (p. ej. <code>naim@test.com</code>)
+          Ingresá cualquier email y contraseña para comenzar (se crearán automáticamente)
         </div>
       </Card>
     </Container>

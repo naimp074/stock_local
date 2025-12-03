@@ -51,7 +51,7 @@ const StockPage = () => {
     setPaginaActual(1);
   }, [busqueda]);
 
-  // Cargar desde Supabase al montar
+  // Cargar desde localStorage al montar
   useEffect(() => {
     (async () => {
       try {

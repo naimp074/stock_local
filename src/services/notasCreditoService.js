@@ -1,27 +1,20 @@
-import { supabase } from '../lib/supabaseClient';
-import { actualizarProducto } from './productosService';
+import { getData, saveData, createItem, updateItemById, deleteItemById, generarId } from './localStorageService';
+import { listarProductos, actualizarProducto } from './productosService';
+import { listarVentas } from './ventasService';
 
-/** NOTAS DE CRÉDITO */
+const STORAGE_KEY = 'notas_credito';
 
 /** Listar notas de crédito (últimas primero) */
 export async function listarNotasCredito(limit = 50) {
   try {
-    const { data, error } = await supabase
-      .from('notas_credito')
-      .select('*')
-      .order('fecha', { ascending: false })
-      .limit(limit);
-    
-    if (error) {
-      console.error('Error listando notas de crédito:', error);
-      // Si la tabla no existe, devolver array vacío
-      if (error.code === 'PGRST116' || error.message?.includes('relation "notas_credito" does not exist')) {
-        console.log('Tabla notas_credito no existe, devolviendo array vacío');
-        return [];
-      }
-      throw error;
-    }
-    return data || [];
+    const notas = getData(STORAGE_KEY);
+    return notas
+      .sort((a, b) => {
+        const fechaA = new Date(a.fecha || 0);
+        const fechaB = new Date(b.fecha || 0);
+        return fechaB - fechaA;
+      })
+      .slice(0, limit);
   } catch (error) {
     console.error('Error en listarNotasCredito:', error);
     return [];
@@ -39,17 +32,8 @@ export async function crearNotaCredito({
   venta_original_id = null
 }) {
   try {
-    console.log('Iniciando creación de nota de crédito...');
-    
-    // Obtener el usuario actual
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) throw new Error('Usuario no autenticado');
-    
-    console.log('Usuario autenticado:', user.id);
-
     // Generar número de nota de crédito
     const numeroNota = await generarNumeroNotaCredito();
-    console.log('Número de nota generado:', numeroNota);
 
     // Preparar datos para insertar
     const notaData = {
@@ -61,32 +45,18 @@ export async function crearNotaCredito({
       numero_nota: numeroNota,
       observaciones: observaciones || null,
       venta_original_id: venta_original_id || null,
-      user_id: user.id
+      fecha: new Date().toISOString()
     };
-    
-    console.log('Datos de la nota a insertar:', notaData);
 
     // Crear la nota de crédito
-    const { data, error } = await supabase
-      .from('notas_credito')
-      .insert([notaData])
-      .select()
-      .single();
-    
-    if (error) {
-      console.error('Error insertando nota de crédito:', error);
-      throw error;
-    }
-    
-    console.log('Nota de crédito creada exitosamente:', data);
+    const nota = createItem(STORAGE_KEY, notaData);
 
     // Si hay items, devolver el stock
     if (items && items.length > 0) {
-      console.log('Devolviendo stock para items:', items);
       await devolverStock(items);
     }
 
-    return data;
+    return nota;
   } catch (error) {
     console.error('Error en crearNotaCredito:', error);
     throw error;
@@ -96,41 +66,24 @@ export async function crearNotaCredito({
 /** Devolver stock de productos */
 async function devolverStock(items) {
   try {
-    console.log('Devolviendo stock para items:', items);
+    const productos = await listarProductos();
     
     for (const item of items) {
       if (!item.id || !item.cantidad) continue;
       
-      // Obtener el producto actual
-      const { data: producto, error: errorProducto } = await supabase
-        .from('productos')
-        .select('*')
-        .eq('id', item.id)
-        .single();
-      
-      if (errorProducto) {
-        console.error('Error obteniendo producto:', errorProducto);
-        continue;
-      }
+      const producto = productos.find(p => p.id === item.id);
+      if (!producto) continue;
       
       // Calcular nuevo stock
       const stockActual = Number(producto.cantidad || 0);
       const cantidadDevolver = Number(item.cantidad || 0);
       const nuevoStock = stockActual + cantidadDevolver;
       
-      console.log(`Devolviendo ${cantidadDevolver} unidades de ${producto.nombre}. Stock: ${stockActual} -> ${nuevoStock}`);
-      
       // Actualizar el stock
-      const { error: errorUpdate } = await supabase
-        .from('productos')
-        .update({ cantidad: nuevoStock })
-        .eq('id', item.id);
-      
-      if (errorUpdate) {
-        console.error('Error actualizando stock:', errorUpdate);
-      } else {
-        console.log(`Stock actualizado correctamente para ${producto.nombre}`);
-      }
+      await actualizarProducto(producto.id, {
+        ...producto,
+        cantidad: nuevoStock
+      });
     }
   } catch (error) {
     console.error('Error en devolverStock:', error);
@@ -141,25 +94,11 @@ async function devolverStock(items) {
 /** Generar número de nota de crédito */
 async function generarNumeroNotaCredito() {
   try {
-    console.log('Generando número de nota de crédito...');
-    
-    // Obtener el último número de nota de crédito
-    const { data, error } = await supabase
-      .from('notas_credito')
-      .select('numero_nota')
-      .order('numero_nota', { ascending: false })
-      .limit(1);
-    
-    if (error) {
-      console.error('Error obteniendo último número:', error);
-      // Si hay error, usar timestamp como fallback
-      return Date.now();
-    }
-    
-    const ultimoNumero = data && data.length > 0 ? data[0].numero_nota : 0;
-    const nuevoNumero = ultimoNumero + 1;
-    console.log('Número generado:', nuevoNumero);
-    return nuevoNumero;
+    const notas = getData(STORAGE_KEY);
+    const ultimoNumero = notas.length > 0 
+      ? Math.max(...notas.map(n => Number(n.numero_nota || 0)))
+      : 0;
+    return ultimoNumero + 1;
   } catch (error) {
     console.error('Error generando número de nota de crédito:', error);
     // Fallback con timestamp
@@ -169,84 +108,39 @@ async function generarNumeroNotaCredito() {
 
 /** Obtener nota de crédito por ID */
 export async function obtenerNotaCredito(id) {
-  const { data, error } = await supabase
-    .from('notas_credito')
-    .select('*')
-    .eq('id', id)
-    .single();
-  
-  if (error) throw error;
-  return data;
+  const notas = getData(STORAGE_KEY);
+  return notas.find(n => n.id === id) || null;
 }
 
 /** Actualizar nota de crédito */
 export async function actualizarNotaCredito(id, datos) {
-  const { data, error } = await supabase
-    .from('notas_credito')
-    .update(datos)
-    .eq('id', id)
-    .select()
-    .single();
-  
-  if (error) throw error;
-  return data;
+  return updateItemById(STORAGE_KEY, id, datos);
 }
 
 /** Eliminar nota de crédito */
 export async function eliminarNotaCredito(id) {
-  const { error } = await supabase
-    .from('notas_credito')
-    .delete()
-    .eq('id', id);
-  
-  if (error) throw error;
+  return deleteItemById(STORAGE_KEY, id);
 }
 
 /** Obtener ventas disponibles para nota de crédito */
 export async function obtenerVentasParaNotaCredito(limit = 100) {
   try {
-    console.log('Obteniendo ventas para nota de crédito...');
-    
     // Obtener todas las ventas
-    const { data: todasLasVentas, error: errorTodas } = await supabase
-      .from('ventas')
-      .select('*')
-      .order('fecha', { ascending: false })
-      .limit(limit);
-    
-    if (errorTodas) {
-      console.error('Error obteniendo todas las ventas:', errorTodas);
-      throw errorTodas;
-    }
-    
-    console.log('Todas las ventas obtenidas:', todasLasVentas?.length || 0);
+    const todasLasVentas = await listarVentas(limit);
     
     // Obtener notas de crédito existentes para filtrar ventas ya procesadas
-    let ventasConNotaCredito = new Set();
-    try {
-      const { data: notasCredito, error: errorNotas } = await supabase
-        .from('notas_credito')
-        .select('venta_original_id')
-        .not('venta_original_id', 'is', null);
-      
-      if (!errorNotas && notasCredito) {
-        ventasConNotaCredito = new Set(notasCredito.map(nota => nota.venta_original_id));
-        console.log('Ventas que ya tienen nota de crédito:', ventasConNotaCredito.size);
-      }
-    } catch (error) {
-      console.log('No se pudieron obtener notas de crédito (tabla puede no existir):', error.message);
-    }
+    const notasCredito = getData(STORAGE_KEY);
+    const ventasConNotaCredito = new Set(
+      notasCredito
+        .map(nota => nota.venta_original_id)
+        .filter(id => id != null)
+    );
     
-    // Filtrar solo ventas que no tengan nota de crédito (incluir pagos de cuenta corriente)
-    const ventasFiltradas = (todasLasVentas || []).filter(venta => {
-      const tieneNotaCredito = ventasConNotaCredito.has(venta.id);
-      
-      console.log(`Venta ${venta.id}: cliente="${venta.cliente}", tieneNota=${tieneNotaCredito}`);
-      
-      return !tieneNotaCredito; // Solo filtrar por notas de crédito existentes
+    // Filtrar solo ventas que no tengan nota de crédito
+    const ventasFiltradas = todasLasVentas.filter(venta => {
+      return !ventasConNotaCredito.has(venta.id);
     });
     
-    console.log('Ventas disponibles para nota de crédito:', ventasFiltradas.length);
     return ventasFiltradas;
   } catch (error) {
     console.error('Error obteniendo ventas para nota de crédito:', error);
@@ -257,25 +151,7 @@ export async function obtenerVentasParaNotaCredito(limit = 100) {
 /** Obtener estadísticas de notas de crédito */
 export async function obtenerEstadisticasNotasCredito() {
   try {
-    const { data, error } = await supabase
-      .from('notas_credito')
-      .select('total, fecha');
-    
-    if (error) {
-      console.error('Error obteniendo estadísticas de notas de crédito:', error);
-      // Si la tabla no existe, devolver estadísticas vacías
-      if (error.code === 'PGRST116' || error.message?.includes('relation "notas_credito" does not exist')) {
-        console.log('Tabla notas_credito no existe, devolviendo estadísticas vacías');
-        return {
-          totalHoy: 0,
-          totalSemana: 0,
-          totalMes: 0,
-          totalGeneral: 0,
-          cantidad: 0
-        };
-      }
-      throw error;
-    }
+    const notas = getData(STORAGE_KEY);
     
     const hoy = new Date();
     const inicioMes = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
@@ -287,7 +163,7 @@ export async function obtenerEstadisticasNotasCredito() {
     let totalMes = 0;
     let totalGeneral = 0;
     
-    for (const nota of data || []) {
+    for (const nota of notas || []) {
       const fecha = new Date(nota.fecha);
       const monto = Number(nota.total || 0);
       
@@ -311,7 +187,7 @@ export async function obtenerEstadisticasNotasCredito() {
       totalSemana,
       totalMes,
       totalGeneral,
-      cantidad: data?.length || 0
+      cantidad: notas?.length || 0
     };
   } catch (error) {
     console.error('Error obteniendo estadísticas:', error);

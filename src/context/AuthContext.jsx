@@ -1,45 +1,58 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { supabase } from '../lib/supabaseClient';
 
 const AuthContext = createContext(undefined);
+
+const STORAGE_KEY_USUARIO = 'usuario_actual';
+const STORAGE_KEY_USUARIOS = 'usuarios_registrados';
 
 export function AuthProvider({ children }) {
   const [usuario, setUsuario] = useState(null);
   const [cargando, setCargando] = useState(true);
 
   useEffect(() => {
-    let mounted = true;
-
-    // Sesión inicial
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      const u = data?.session?.user || null;
-      setUsuario(u ? { id: u.id, email: u.email } : null);
-      setCargando(false);
-    });
-
-    // Listener de cambios de sesión (login/logout)
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      const u = session?.user || null;
-      setUsuario(u ? { id: u.id, email: u.email } : null);
-    });
-
-    return () => {
-      mounted = false;
-      sub?.subscription?.unsubscribe?.();
-    };
+    // Cargar usuario desde localStorage al iniciar
+    const usuarioGuardado = localStorage.getItem(STORAGE_KEY_USUARIO);
+    if (usuarioGuardado) {
+      try {
+        setUsuario(JSON.parse(usuarioGuardado));
+      } catch (e) {
+        console.error('Error cargando usuario:', e);
+      }
+    }
+    setCargando(false);
   }, []);
 
   async function login(email, password) {
-    const { error, data } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw error;
-    const u = data?.user;
-    setUsuario(u ? { id: u.id, email: u.email } : null);
-    return u;
+    // Obtener usuarios registrados
+    const usuarios = JSON.parse(localStorage.getItem(STORAGE_KEY_USUARIOS) || '[]');
+    
+    // Buscar usuario
+    const usuarioEncontrado = usuarios.find(u => u.email === email && u.password === password);
+    
+    if (!usuarioEncontrado) {
+      // Si no existe, crear uno nuevo (modo demo)
+      const nuevoUsuario = {
+        id: `user-${Date.now()}`,
+        email: email,
+        password: password
+      };
+      usuarios.push(nuevoUsuario);
+      localStorage.setItem(STORAGE_KEY_USUARIOS, JSON.stringify(usuarios));
+      
+      const usuarioParaGuardar = { id: nuevoUsuario.id, email: nuevoUsuario.email };
+      localStorage.setItem(STORAGE_KEY_USUARIO, JSON.stringify(usuarioParaGuardar));
+      setUsuario(usuarioParaGuardar);
+      return usuarioParaGuardar;
+    }
+    
+    const usuarioParaGuardar = { id: usuarioEncontrado.id, email: usuarioEncontrado.email };
+    localStorage.setItem(STORAGE_KEY_USUARIO, JSON.stringify(usuarioParaGuardar));
+    setUsuario(usuarioParaGuardar);
+    return usuarioParaGuardar;
   }
 
   async function logout() {
-    await supabase.auth.signOut();
+    localStorage.removeItem(STORAGE_KEY_USUARIO);
     setUsuario(null);
   }
 
