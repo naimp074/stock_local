@@ -37,3 +37,4 @@ router.get('/config', arcaController.verificarConfig);
 
 module.exports = router;
 
+
