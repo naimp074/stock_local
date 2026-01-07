@@ -29,9 +29,9 @@ export default function Login() {
   }
 
   return (
-    <Container className="py-5" style={{ maxWidth: 420 }}>
-      <Card className="p-4 shadow-sm">
-        <h3 className="mb-3">Iniciar sesión</h3>
+    <Container className="py-5 px-3" style={{ maxWidth: 420 }}>
+      <Card className="p-3 p-md-4 shadow-sm">
+        <h3 className="mb-3 text-center text-md-start">Iniciar sesión</h3>
         {err && <Alert variant="danger">{err}</Alert>}
         <Form onSubmit={onSubmit}>
           <Form.Group className="mb-3">
@@ -42,10 +42,10 @@ export default function Login() {
             <Form.Label>Contraseña</Form.Label>
             <Form.Control type="password" value={password} onChange={e=>setPassword(e.target.value)} required />
           </Form.Group>
-          <Button type="submit" disabled={loading}>{loading ? 'Ingresando…' : 'Ingresar'}</Button>
+          <Button type="submit" disabled={loading} className="w-100 w-md-auto">{loading ? 'Ingresando…' : 'Ingresar'}</Button>
         </Form>
-        <div className="mt-3 text-muted" style={{fontSize:12}}>
-          Ingresá cualquier email y contraseña para comenzar (se crearán automáticamente)
+        <div className="mt-3 text-muted text-center text-md-start" style={{fontSize:12}}>
+          Ingresá con un usuario registrado en la base de datos
         </div>
       </Card>
     </Container>

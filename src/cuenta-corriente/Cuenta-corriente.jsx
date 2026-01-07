@@ -22,6 +22,7 @@ import {
 } from '../services/cuentasService';
 import { listarProductos, actualizarProducto } from '../services/productosService';
 import Importador from './Importador';
+import { agregarLogoPDF } from '../utils/pdfHelpers';
 
 const CuentaCorriente = () => {
   const [cuentas, setCuentas] = useState([]);
@@ -87,7 +88,8 @@ const CuentaCorriente = () => {
   async function cargarMovimientos() {
     if (!selected?.id) return;
     try {
-      const m = await listarMovimientos(selected.id, 200);
+      // Reducir límite para mejor rendimiento
+      const m = await listarMovimientos(selected.id, 100);
       setMovs(m);
     } catch (e) {
       console.error(e);
@@ -116,7 +118,8 @@ const CuentaCorriente = () => {
         return;
       }
       try {
-        const m = await listarMovimientos(selected.id, 200);
+        // Reducir límite para mejor rendimiento
+        const m = await listarMovimientos(selected.id, 100);
         setMovs(m);
       } catch (e) {
         console.error(e);
@@ -290,7 +293,7 @@ const CuentaCorriente = () => {
       setMovConcepto('');
       setMovFactura('');
       setMovDescuento('');
-      const m = await listarMovimientos(selected.id, 200);
+      const m = await listarMovimientos(selected.id, 100);
       setMovs(m);
       await refrescarCuentas();
       
@@ -407,7 +410,7 @@ const CuentaCorriente = () => {
   };
 
   // 👉 Generar factura PDF
-  function generarFactura() {
+  async function generarFactura() {
     if (!selected) {
       Swal.fire('Aviso', 'Elegí un cliente primero', 'info');
       return;
@@ -415,12 +418,15 @@ const CuentaCorriente = () => {
 
     const doc = new jsPDF();
 
+    // Agregar logo PLACAM
+    await agregarLogoPDF(doc, { x: 14, y: 5 });
+
     doc.setFontSize(16);
-    doc.text(`Factura - ${selected.cliente}`, 14, 20);
+    doc.text(`Factura - ${selected.cliente}`, 14, 30);
 
     doc.setFontSize(10);
-    doc.text(`Fecha: ${new Date().toLocaleString()}`, 14, 30);
-    doc.text(`Cliente: ${selected.cliente}`, 14, 36);
+    doc.text(`Fecha: ${new Date().toLocaleString()}`, 14, 40);
+    doc.text(`Cliente: ${selected.cliente}`, 14, 46);
 
     // Nueva lógica: mostrar Subtotal, Descuento y Total en la misma línea
     const rows = movs.map(m => {
@@ -440,7 +446,7 @@ const CuentaCorriente = () => {
     });
 
     autoTable(doc, {
-      startY: 45,
+      startY: 55,
       head: [["Fecha", "Factura", "Concepto", "Tipo", "Subtotal", "Descuento", "Total"]],
       body: rows,
     });
@@ -526,7 +532,7 @@ const CuentaCorriente = () => {
       const facturaData = await generarFacturaClientePagado(cuentaId, numeroFactura);
       
       // Generar PDF
-      generarFacturaPDFClientePagado(facturaData);
+      await generarFacturaPDFClientePagado(facturaData);
       
       // Actualizar localStorage con el nuevo número
       localStorage.setItem('numeroFactura', numeroFactura);
@@ -556,46 +562,32 @@ const CuentaCorriente = () => {
   }
 
   // Función para generar PDF de factura de cliente pagado
-  function generarFacturaPDFClientePagado({ cliente, movimientos, numeroFactura, total, direccionCliente = '' }) {
+  async function generarFacturaPDFClientePagado({ cliente, movimientos, numeroFactura, total, direccionCliente = '' }) {
     const doc = new jsPDF();
 
     const fecha = new Date();
 
-    // Agregar logo de la empresa
-    try {
-      const logoImg = new Image();
-      logoImg.src = '/logodeferrequinpng.png';
-      // Ajustar dimensiones para mantener proporciones (ancho: 80, alto: 30)
-      doc.addImage(logoImg, 'PNG', 14, 10, 80, 30);
-    } catch (error) {
-      console.log('No se pudo cargar el logo, usando texto alternativo');
-      // Fallback a texto si no se puede cargar la imagen
-      doc.setFontSize(20);
-      doc.setTextColor(255, 107, 53);
-      doc.text('FERREQUIN', 14, 20);
-      doc.setFontSize(14);
-      doc.setTextColor(0, 0, 0);
-      doc.text('Distribuciones', 14, 30);
-    }
+    // Agregar logo PLACAM
+    await agregarLogoPDF(doc, { x: 14, y: 5 });
 
     doc.setFontSize(16);
-    doc.text('REMITO', 14, 50);
+    doc.text('REMITO', 14, 30);
 
     doc.setFontSize(11);
-    doc.text('Cliente:', 14, 65);
-    doc.text(cliente, 40, 65);
+    doc.text('Cliente:', 14, 45);
+    doc.text(cliente, 40, 45);
 
     // Dirección del cliente si se proporciona
     if (direccionCliente) {
-      doc.text('Dirección:', 14, 71);
-      doc.text(direccionCliente, 40, 71);
+      doc.text('Dirección:', 14, 51);
+      doc.text(direccionCliente, 40, 51);
     }
 
-    doc.text('Remito Nº:', 140, 60);
-    doc.text(`${numeroFactura}`, 180, 60);
+    doc.text('Remito Nº:', 140, 40);
+    doc.text(`${numeroFactura}`, 180, 40);
 
-    doc.text('Fecha:', 140, 66);
-    doc.text(fecha.toLocaleDateString('es-AR'), 180, 66);
+    doc.text('Fecha:', 140, 46);
+    doc.text(fecha.toLocaleDateString('es-AR'), 180, 46);
 
     // Preparar datos de la tabla con productos
     const rows = [];
@@ -664,7 +656,7 @@ const CuentaCorriente = () => {
     });
 
     autoTable(doc, {
-      startY: 85,
+      startY: 60,
       head: [['#', 'Descripción de artículo', 'Cantidad', 'Impuesto', 'Precio', 'Descuento', 'Total']],
       body: rows.map(row => [row[0], row[1], row[2], '—', row[4], row[5], row[7]]), // Reorganizar columnas
       styles: { 
@@ -696,12 +688,12 @@ const CuentaCorriente = () => {
   }
 
   return (
-    <Container fluid>
-  <Card className="p-3 shadow" style={{ background: '#23272b', color: '#fff', border: '1px solid #23272b' }}>
-        <h1>Cuenta Corriente</h1>
+    <Container fluid className="px-2 px-md-3">
+  <Card className="p-2 p-md-3 shadow" style={{ background: '#23272b', color: '#fff', border: '1px solid #23272b' }}>
+        <h1 className="h3 h-md-2 mb-3">Cuenta Corriente</h1>
 
         <div className="mb-3 text-end">
-          <Button variant="success" onClick={generarFactura} disabled={!selected} className="me-2">
+          <Button variant="success" onClick={generarFactura} disabled={!selected} className="w-100 w-md-auto mb-2 mb-md-0">
             Generar Factura PDF
           </Button>
         </div>
@@ -709,9 +701,9 @@ const CuentaCorriente = () => {
         <Importador onImportado={refrescarCuentas} />
 
         <div className="row g-3">
-          <div className="col-lg-4">
-            <Card className="p-3 mb-3" style={{ background: '#23272b', color: '#fff', border: '1px solid #23272b' }}>
-              <h5>Clientes</h5>
+          <div className="col-12 col-lg-4">
+            <Card className="p-2 p-md-3 mb-3" style={{ background: '#23272b', color: '#fff', border: '1px solid #23272b' }}>
+              <h5 className="h6 h-md-5">Clientes</h5>
 
               {cargando ? (
                 <p>Cargando…</p>
@@ -765,11 +757,11 @@ const CuentaCorriente = () => {
             </Card>
           </div>
 
-          <div className="col-lg-8">
-            <Card className="p-3 mb-3" style={{ background: '#8a8a8aff', color: '#000000ff', border: '1px solid #23272b' }}>
-              <div className="d-flex justify-content-between align-items-center">
-                <div className="d-flex align-items-center gap-2">
-                  <h5 className="mb-0">Movimientos {selected ? `— ` : ''}</h5>
+          <div className="col-12 col-lg-8">
+            <Card className="p-2 p-md-3 mb-3" style={{ background: '#8a8a8aff', color: '#000000ff', border: '1px solid #23272b' }}>
+              <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2 mb-3">
+                <div className="d-flex flex-column flex-md-row align-items-start align-items-md-center gap-2">
+                  <h5 className="mb-0 h6 h-md-5">Movimientos {selected ? `— ` : ''}</h5>
                   {selected && (
                     editandoNombre ? (
                       <div className="d-flex align-items-center gap-2">
@@ -959,14 +951,14 @@ const CuentaCorriente = () => {
               {/* Formulario de movimiento manual */}
               {!mostrarFormularioCompra && (
                 <Form onSubmit={onRegistrarMov} className="row g-2">
-                  <div className="col-md-2">
+                  <div className="col-6 col-md-2">
                     <Form.Label>Tipo</Form.Label>
                     <Form.Select value={movTipo} onChange={e => setMovTipo(e.target.value)}>
                       <option value="cargo">Cargo</option>
                       <option value="pago">Pago</option>
                     </Form.Select>
                   </div>
-                  <div className="col-md-2">
+                  <div className="col-6 col-md-2">
                     <Form.Label>Monto</Form.Label>
                     <Form.Control
                       type="number"
@@ -975,14 +967,14 @@ const CuentaCorriente = () => {
                       onChange={e => setMovMonto(e.target.value)}
                     />
                   </div>
-                  <div className="col-md-3">
+                  <div className="col-12 col-md-3">
                     <Form.Label>Concepto</Form.Label>
                     <Form.Control
                       value={movConcepto}
                       onChange={e => setMovConcepto(e.target.value)}
                     />
                   </div>
-                  <div className="col-md-2">
+                  <div className="col-6 col-md-2">
                     <Form.Label>N° Factura</Form.Label>
                     <Form.Control
                       value={movFactura}
@@ -991,7 +983,7 @@ const CuentaCorriente = () => {
                   </div>
 
                   {movTipo === 'pago' && (
-                    <div className="col-md-2">
+                    <div className="col-6 col-md-2">
                       <Form.Label>Descuento (%)</Form.Label>
                       <Form.Control
                         type="number"
@@ -1002,8 +994,8 @@ const CuentaCorriente = () => {
                     </div>
                   )}
 
-                  <div className="col-md-1 d-flex align-items-end">
-                    <Button type="submit" disabled={!selected}>
+                  <div className="col-12 col-md-1 d-flex align-items-end">
+                    <Button type="submit" disabled={!selected} className="w-100 w-md-auto">
                       Agregar
                     </Button>
                   </div>
@@ -1012,12 +1004,12 @@ const CuentaCorriente = () => {
 
               {/* Formulario de compra con productos */}
               {mostrarFormularioCompra && selected && (
-                <Card className="p-3" style={{ background: '#23272b', color: '#fff', border: '1px solid #23272b' }}>
+                <Card className="p-2 p-md-3" style={{ background: '#23272b', color: '#fff', border: '1px solid #23272b' }}>
                   <h6 className="mb-3">🛒 Registrar Compra de Productos</h6>
                   
                   {/* Formulario para agregar productos */}
                   <div className="row g-2 mb-3">
-                    <div className="col-md-4">
+                    <div className="col-12 col-md-4">
                       <Form.Label>Producto</Form.Label>
                       <Form.Select 
                         value={productoSeleccionado} 
@@ -1031,7 +1023,7 @@ const CuentaCorriente = () => {
                         ))}
                       </Form.Select>
                     </div>
-                    <div className="col-md-2">
+                    <div className="col-6 col-md-2">
                       <Form.Label>Cantidad</Form.Label>
                       <Form.Control
                         type="number"
@@ -1041,7 +1033,7 @@ const CuentaCorriente = () => {
                         placeholder="Cantidad"
                       />
                     </div>
-                    <div className="col-md-2">
+                    <div className="col-6 col-md-2">
                       <Form.Label>Descuento (%)</Form.Label>
                       <Form.Control
                         type="number"
@@ -1053,11 +1045,12 @@ const CuentaCorriente = () => {
                         placeholder="0"
                       />
                     </div>
-                    <div className="col-md-2 d-flex align-items-end">
+                    <div className="col-12 col-md-2 d-flex align-items-end">
                       <Button 
                         variant="outline-primary" 
                         onClick={agregarItemCompra}
                         disabled={!productoSeleccionado || !cantidadCompra}
+                        className="w-100 w-md-auto"
                       >
                         ➕ Agregar
                       </Button>
@@ -1105,20 +1098,22 @@ const CuentaCorriente = () => {
                         </Table>
                       </div>
                       
-                      <div className="d-flex justify-content-between align-items-center">
+                      <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-2">
                         <div>
                           <strong>Total de la compra: ${calcularTotalCompra().toFixed(2)}</strong>
                         </div>
-                        <div className="d-flex gap-2">
+                        <div className="d-flex flex-column flex-md-row gap-2 w-100 w-md-auto">
                           <Form.Control
                             placeholder="N° Factura (opcional)"
                             value={movFactura}
                             onChange={e => setMovFactura(e.target.value)}
-                            style={{ width: '150px' }}
+                            className="w-100 w-md-auto"
+                            style={{ minWidth: '150px' }}
                           />
                           <Button 
                             variant="success" 
                             onClick={procesarCompra}
+                            className="w-100 w-md-auto"
                           >
                             ✅ Procesar Compra
                           </Button>

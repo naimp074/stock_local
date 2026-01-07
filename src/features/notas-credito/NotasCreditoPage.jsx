@@ -46,57 +46,21 @@ const NotasCreditoPage = () => {
   const cargarDatos = async () => {
     try {
       setCargando(true);
-      console.log('Cargando datos de notas de crédito...');
       
-      // Cargar datos uno por uno para identificar cuál falla
-      let notasData = [];
-      let productosData = [];
-      let ventasData = [];
-      let statsData = { totalHoy: 0, totalSemana: 0, totalMes: 0, totalGeneral: 0, cantidad: 0 };
+      // Cargar datos en paralelo para mejor rendimiento
+      const [notasResult, productosResult, ventasResult, statsResult] = await Promise.allSettled([
+        listarNotasCredito(50), // Reducido de 100 a 50
+        listarProductos(),
+        obtenerVentasParaNotaCredito(50), // Reducido de 100 a 50
+        obtenerEstadisticasNotasCredito()
+      ]);
       
-      try {
-        console.log('Cargando notas de crédito...');
-        notasData = await listarNotasCredito(100);
-        console.log('Notas cargadas:', notasData?.length || 0);
-      } catch (error) {
-        console.error('Error cargando notas de crédito:', error);
-        // Si falla, usar array vacío
-        notasData = [];
-      }
-      
-      try {
-        console.log('Cargando productos...');
-        productosData = await listarProductos();
-        console.log('Productos cargados:', productosData?.length || 0);
-      } catch (error) {
-        console.error('Error cargando productos:', error);
-        productosData = [];
-      }
-      
-      try {
-        console.log('Cargando ventas...');
-        ventasData = await obtenerVentasParaNotaCredito(100);
-        console.log('Ventas cargadas:', ventasData?.length || 0);
-      } catch (error) {
-        console.error('Error cargando ventas:', error);
-        ventasData = [];
-      }
-      
-      try {
-        console.log('Cargando estadísticas...');
-        statsData = await obtenerEstadisticasNotasCredito();
-        console.log('Estadísticas cargadas:', statsData);
-      } catch (error) {
-        console.error('Error cargando estadísticas:', error);
-        statsData = { totalHoy: 0, totalSemana: 0, totalMes: 0, totalGeneral: 0, cantidad: 0 };
-      }
-      
-      console.log('Datos finales cargados:', {
-        notas: notasData?.length || 0,
-        productos: productosData?.length || 0,
-        ventas: ventasData?.length || 0,
-        stats: statsData
-      });
+      const notasData = notasResult.status === 'fulfilled' ? notasResult.value : [];
+      const productosData = productosResult.status === 'fulfilled' ? productosResult.value : [];
+      const ventasData = ventasResult.status === 'fulfilled' ? ventasResult.value : [];
+      const statsData = statsResult.status === 'fulfilled' 
+        ? statsResult.value 
+        : { totalHoy: 0, totalSemana: 0, totalMes: 0, totalGeneral: 0, cantidad: 0 };
       
       setNotas(notasData);
       setProductos(productosData);
@@ -214,100 +178,112 @@ const NotasCreditoPage = () => {
     }
   };
 
-  const generarNotaCreditoPDF = (nota) => {
-    const doc = new jsPDF();
+  const generarNotaCreditoPDF = async (nota) => {
+    try {
+      const doc = new jsPDF();
 
-    // Encabezado
-    doc.setFontSize(16);
-    doc.text('NOTA DE CRÉDITO', 14, 20);
+      // Agregar logo PLACAM
+      await agregarLogoPDF(doc, { x: 14, y: 5 });
 
-    doc.setFontSize(11);
-    doc.text('Cliente:', 14, 35);
-    doc.text(nota.cliente, 40, 35);
+      // Encabezado
+      doc.setFontSize(16);
+      doc.text('NOTA DE CRÉDITO', 14, 30);
 
-    doc.text('Nº Nota:', 140, 30);
-    doc.text(`${nota.numero_nota}`, 180, 30);
+      doc.setFontSize(11);
+      doc.text('Cliente:', 14, 45);
+      doc.text(String(nota.cliente || ''), 40, 45);
 
-    doc.text('Fecha:', 140, 36);
-    doc.text(new Date(nota.fecha).toLocaleDateString('es-AR'), 180, 36);
+      doc.text('Nº Nota:', 140, 40);
+      doc.text(String(nota.numero_nota || ''), 180, 40);
 
-    doc.text('Motivo:', 14, 45);
-    doc.text(nota.motivo, 40, 45);
+      doc.text('Fecha:', 140, 46);
+      doc.text(new Date(nota.fecha).toLocaleDateString('es-AR'), 180, 46);
 
-    if (nota.numero_factura_original) {
-      doc.text('Factura Original:', 14, 51);
-      doc.text(nota.numero_factura_original, 60, 51);
+      doc.text('Motivo:', 14, 55);
+      doc.text(String(nota.motivo || ''), 40, 55);
+
+      if (nota.numero_factura_original) {
+        doc.text('Factura Original:', 14, 61);
+        doc.text(String(nota.numero_factura_original), 60, 61);
+      }
+
+      // Tabla de productos - Convertir todos los valores a strings
+      const cuerpo = (nota.items || []).map((item, idx) => [
+        String(idx + 1),
+        String(item.nombre || ''),
+        String(item.cantidad || 0),
+        Number(item.precio_venta || 0).toLocaleString('es-AR'),
+        (Number(item.cantidad || 0) * Number(item.precio_venta || 0)).toLocaleString('es-AR')
+      ]);
+
+      autoTable(doc, {
+        startY: 70,
+        head: [['#', 'Descripción', 'Cantidad', 'Precio Unit.', 'Total']],
+        body: cuerpo,
+        styles: { halign: 'center' },
+        headStyles: { fillColor: [230, 230, 230] }
+      });
+
+      const y = doc.lastAutoTable.finalY;
+
+      // Total
+      doc.setFontSize(12);
+      doc.text(`Total: $ ${Number(nota.total || 0).toLocaleString('es-AR')}`, 150, y + 10);
+
+      // Observaciones
+      if (nota.observaciones) {
+        doc.setFontSize(10);
+        doc.text('Observaciones:', 14, y + 20);
+        doc.text(String(nota.observaciones), 14, y + 30);
+      }
+
+      doc.save(`nota_credito_${nota.numero_nota}.pdf`);
+    } catch (error) {
+      console.error('Error generando PDF de nota de crédito:', error);
+      Swal.fire(
+        '❌ Error al generar PDF', 
+        `No se pudo generar el PDF de la nota de crédito. ${error.message || 'Error desconocido'}`,
+        'error'
+      );
     }
-
-    // Tabla de productos
-    const cuerpo = (nota.items || []).map((item, idx) => [
-      idx + 1,
-      item.nombre,
-      item.cantidad,
-      Number(item.precio_venta || 0).toLocaleString('es-AR'),
-      (Number(item.cantidad) * Number(item.precio_venta || 0)).toLocaleString('es-AR')
-    ]);
-
-    autoTable(doc, {
-      startY: 60,
-      head: [['#', 'Descripción', 'Cantidad', 'Precio Unit.', 'Total']],
-      body: cuerpo,
-      styles: { halign: 'center' },
-      headStyles: { fillColor: [230, 230, 230] }
-    });
-
-    const y = doc.lastAutoTable.finalY;
-
-    // Total
-    doc.setFontSize(12);
-    doc.text(`Total: $ ${Number(nota.total).toLocaleString('es-AR')}`, 150, y + 10);
-
-    // Observaciones
-    if (nota.observaciones) {
-      doc.setFontSize(10);
-      doc.text('Observaciones:', 14, y + 20);
-      doc.text(nota.observaciones, 14, y + 30);
-    }
-
-    doc.save(`nota_credito_${nota.numero_nota}.pdf`);
   };
 
   return (
-    <Container fluid>
-      <Card className="p-3 shadow">
-        <h1>📦 Notas de Crédito</h1>
+    <Container fluid className="px-2 px-md-3">
+      <Card className="p-2 p-md-3 shadow">
+        <h1 className="h3 h-md-2 mb-3">📦 Notas de Crédito</h1>
 
         {/* Estadísticas */}
         <Row className="g-3 mb-4">
-          <Col md={3}>
-            <Card className="p-3 bg-danger text-white">
+          <Col xs={6} md={3}>
+            <Card className="p-2 p-md-3 bg-danger text-white">
               <div className="text-center">
-                <h6>Hoy</h6>
-                <h4>${estadisticas.totalHoy.toFixed(2)}</h4>
+                <h6 className="mb-2">Hoy</h6>
+                <h4 className="h5 h-md-4">${estadisticas.totalHoy.toFixed(2)}</h4>
               </div>
             </Card>
           </Col>
-          <Col md={3}>
-            <Card className="p-3 bg-warning text-white">
+          <Col xs={6} md={3}>
+            <Card className="p-2 p-md-3 bg-warning text-white">
               <div className="text-center">
-                <h6>7 días</h6>
-                <h4>${estadisticas.totalSemana.toFixed(2)}</h4>
+                <h6 className="mb-2">7 días</h6>
+                <h4 className="h5 h-md-4">${estadisticas.totalSemana.toFixed(2)}</h4>
               </div>
             </Card>
           </Col>
-          <Col md={3}>
-            <Card className="p-3 bg-info text-white">
+          <Col xs={6} md={3}>
+            <Card className="p-2 p-md-3 bg-info text-white">
               <div className="text-center">
-                <h6>Mes actual</h6>
-                <h4>${estadisticas.totalMes.toFixed(2)}</h4>
+                <h6 className="mb-2">Mes actual</h6>
+                <h4 className="h5 h-md-4">${estadisticas.totalMes.toFixed(2)}</h4>
               </div>
             </Card>
           </Col>
-          <Col md={3}>
-            <Card className="p-3 bg-secondary text-white">
+          <Col xs={6} md={3}>
+            <Card className="p-2 p-md-3 bg-secondary text-white">
               <div className="text-center">
-                <h6>Total General</h6>
-                <h4>${estadisticas.totalGeneral.toFixed(2)}</h4>
+                <h6 className="mb-2">Total General</h6>
+                <h4 className="h5 h-md-4">${estadisticas.totalGeneral.toFixed(2)}</h4>
                 <small>{estadisticas.cantidad} notas</small>
               </div>
             </Card>
@@ -315,23 +291,25 @@ const NotasCreditoPage = () => {
         </Row>
 
         {/* Formulario de creación */}
-        <Card className="p-3 mb-4">
-          <h5>Crear Nueva Nota de Crédito</h5>
+        <Card className="p-2 p-md-3 mb-4">
+          <h5 className="h6 h-md-5 mb-3">Crear Nueva Nota de Crédito</h5>
           
           {/* Selector de modo */}
           <Row className="mb-3">
             <Col>
               <Form.Label>Modo de creación</Form.Label>
-              <div className="d-flex gap-2">
+              <div className="d-flex flex-column flex-md-row gap-2">
                 <Button
                   variant={modoCreacion === 'manual' ? 'primary' : 'outline-primary'}
                   onClick={() => cambiarModoCreacion('manual')}
+                  className="w-100 w-md-auto"
                 >
                   ✏️ Manual
                 </Button>
                 <Button
                   variant={modoCreacion === 'venta' ? 'success' : 'outline-success'}
                   onClick={() => cambiarModoCreacion('venta')}
+                  className="w-100 w-md-auto"
                 >
                   🛒 Desde Venta
                 </Button>
@@ -341,14 +319,15 @@ const NotasCreditoPage = () => {
 
           {/* Selector de venta */}
           {modoCreacion === 'venta' && (
-            <Card className="p-3 mb-3 bg-light">
-              <div className="d-flex justify-content-between align-items-center mb-2">
+            <Card className="p-2 p-md-3 mb-3 bg-light">
+              <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center mb-2 gap-2">
                 <h6 className="mb-0">Seleccionar Venta</h6>
                 <Button
                   size="sm"
                   variant="outline-primary"
                   onClick={cargarDatos}
                   disabled={cargando}
+                  className="w-100 w-md-auto"
                 >
                   {cargando ? '⏳' : '🔄'} Actualizar
                 </Button>
@@ -613,7 +592,7 @@ const NotasCreditoPage = () => {
           )}
 
           <div className="text-end">
-            <Alert variant="info" className="mb-3">
+            <Alert variant="info" className="mb-3 text-start">
               <strong>💡 Cómo funciona:</strong><br/>
               • Se devuelve el stock de los productos automáticamente<br/>
               • Se descuenta el monto de los ingresos en reportes<br/>
@@ -626,6 +605,7 @@ const NotasCreditoPage = () => {
              size="lg"
              onClick={confirmarNotaCredito}
              disabled={!cliente || !motivo || items.length === 0}
+             className="w-100 w-md-auto"
            >
              📦 Crear Nota de Crédito
            </Button>
@@ -634,8 +614,8 @@ const NotasCreditoPage = () => {
         </Card>
 
         {/* Lista de notas de crédito */}
-        <Card className="p-3">
-          <h5>Historial de Notas de Crédito</h5>
+        <Card className="p-2 p-md-3">
+          <h5 className="h6 h-md-5">Historial de Notas de Crédito</h5>
           
           {cargando ? (
             <Alert variant="info">Cargando...</Alert>

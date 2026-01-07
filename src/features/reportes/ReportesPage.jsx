@@ -1,7 +1,9 @@
 // Reportes con gráficos (usar la ruta de imports que corresponda en tu proyecto)
 import React, { useEffect, useMemo, useState } from 'react';
 import { Container, Card, Table } from 'react-bootstrap';
+import { Navigate } from 'react-router-dom';
 // Ajustá estas rutas según dónde esté tu archivo:
+import { useAuth } from '../../context/AuthContext';
 import { listarVentas } from '../../services/ventasService';
 import { listarProductos } from '../../services/productosService';
 import { listarNotasCredito, obtenerEstadisticasNotasCredito } from '../../services/notasCreditoService';
@@ -14,6 +16,9 @@ import {
 } from 'recharts';
 
 export default function ReportesPage() {
+  const { usuario } = useAuth();
+  const esAdmin = usuario?.rol === 'admin' || usuario?.rol === 'administrador';
+  
   const [ventas, setVentas] = useState([]);
   const [productos, setProductos] = useState([]);
   const [notasCredito, setNotasCredito] = useState([]);
@@ -26,15 +31,21 @@ export default function ReportesPage() {
   });
   const [cargando, setCargando] = useState(true);
   const [ultimaActualizacion, setUltimaActualizacion] = useState(null);
+  
+  // Redirigir si no es admin
+  if (!esAdmin) {
+    return <Navigate to="/stock" replace />;
+  }
 
   const cargarDatos = async () => {
     try {
       setCargando(true);
+      // Optimizar límites: solo cargar lo necesario para reportes
       const [vts, prods, notas, statsNotas] = await Promise.all([
-        listarVentas(500), 
-        listarProductos(),
-        listarNotasCredito(100),
-        obtenerEstadisticasNotasCredito()
+        listarVentas(100, true), // Reducido a 100 ventas con caché
+        listarProductos(true), // Usar caché
+        listarNotasCredito(30, true), // Reducido a 30 notas con caché
+        obtenerEstadisticasNotasCredito(true) // Usar caché
       ]);
       setVentas(vts || []);
       setProductos(prods || []);
@@ -50,11 +61,7 @@ export default function ReportesPage() {
 
   useEffect(() => {
     cargarDatos();
-    
-    // Actualizar datos cada 30 segundos para mantener sincronización
-    const interval = setInterval(cargarDatos, 30000);
-    
-    return () => clearInterval(interval);
+    // Eliminada actualización automática - el usuario puede actualizar manualmente
   }, []);
 
   const hoy = new Date();
@@ -74,14 +81,16 @@ export default function ReportesPage() {
       const contador = new Map(); // id -> {nombre, cantidad}
       const ingresosAno = new Map(); // año -> total
       const ingresosMes = new Map(); // año-mes -> total
+      const ingresosAnoNotas = new Map(); // año -> total de notas (para descontar después)
 
-      // base de 7 días
-      const dias = [];
+      // base de 7 días - usar Map para acceso O(1) en lugar de find
+      const diasMap = new Map();
       for (let i = 6; i >= 0; i--) {
         const d = new Date(hoy);
         d.setDate(hoy.getDate() - i);
-        dias.push({ 
-          key: d.toISOString().slice(0,10), 
+        const key = d.toISOString().slice(0,10);
+        diasMap.set(key, {
+          key,
           label: d.toLocaleDateString('es-AR', { 
             day: '2-digit', 
             month: '2-digit' 
@@ -90,39 +99,42 @@ export default function ReportesPage() {
         });
       }
 
-    for (const v of ventas || []) {
-      if (!v || !v.fecha) continue;
-      
-      const f = new Date(v.fecha);
-      if (isNaN(f.getTime())) continue; // Validar fecha
-      
-      const t = Number(v.total || 0);
-      const año = f.getFullYear();
-      const mes = f.getMonth() + 1;
-      const keyMes = `${año}-${mes.toString().padStart(2, '0')}`;
+      // UNA SOLA PASADA sobre ventas
+      for (const v of ventas || []) {
+        if (!v || !v.fecha) continue;
+        
+        const f = new Date(v.fecha);
+        if (isNaN(f.getTime())) continue;
+        
+        const t = Number(v.total || 0);
+        const año = f.getFullYear();
+        const mes = f.getMonth() + 1;
+        const keyMes = `${año}-${mes.toString().padStart(2, '0')}`;
+        const k = f.toISOString().slice(0,10);
 
-      if (f >= inicioDia) th += t;
-      if (f >= hace7) ts += t;
-      if (f >= inicioMes) tm += t;
+        // Acumular totales
+        if (f >= inicioDia) th += t;
+        if (f >= hace7) ts += t;
+        if (f >= inicioMes) tm += t;
 
-      // línea 7 días
-      const k = f.toISOString().slice(0,10);
-      const bucket = dias.find(x => x.key === k);
-      if (bucket) bucket.total += t;
+        // línea 7 días - acceso directo con Map
+        const bucket = diasMap.get(k);
+        if (bucket) bucket.total += t;
 
-      // Ingresos por año
-      ingresosAno.set(año, (ingresosAno.get(año) || 0) + t);
-      ingresosMes.set(keyMes, (ingresosMes.get(keyMes) || 0) + t);
+        // Ingresos por año y mes
+        ingresosAno.set(año, (ingresosAno.get(año) || 0) + t);
+        ingresosMes.set(keyMes, (ingresosMes.get(keyMes) || 0) + t);
 
-      for (const it of v.items || []) {
-        if (!it || !it.id) continue;
-        const prev = contador.get(it.id) || { nombre: it.nombre || 'Sin nombre', cantidad: 0 };
-        prev.cantidad += Number(it.cantidad || 0);
-        contador.set(it.id, prev);
+        // Contar productos vendidos
+        for (const it of v.items || []) {
+          if (!it || !it.id) continue;
+          const prev = contador.get(it.id) || { nombre: it.nombre || 'Sin nombre', cantidad: 0 };
+          prev.cantidad += Number(it.cantidad || 0);
+          contador.set(it.id, prev);
+        }
       }
-    }
 
-      // Procesar notas de crédito (descontar de los ingresos y productos)
+      // UNA SOLA PASADA sobre notas de crédito
       for (const nota of notasCredito || []) {
         if (!nota || !nota.fecha) continue;
         
@@ -130,105 +142,86 @@ export default function ReportesPage() {
         if (isNaN(f.getTime())) continue;
         
         const t = Number(nota.total || 0);
+        const año = f.getFullYear();
+        const k = f.toISOString().slice(0,10);
         
         // DESCONTAR de los totales de ventas
         if (f >= inicioDia) {
-          th -= t; // Descontar de ventas de hoy
-          tnh += t; // Sumar a notas de crédito de hoy
+          th -= t;
+          tnh += t;
         }
         if (f >= hace7) {
-          ts -= t; // Descontar de ventas de 7 días
-          tns += t; // Sumar a notas de crédito de 7 días
+          ts -= t;
+          tns += t;
         }
         if (f >= inicioMes) {
-          tm -= t; // Descontar de ventas del mes
-          tnm += t; // Sumar a notas de crédito del mes
+          tm -= t;
+          tnm += t;
         }
         
-        // DESCONTAR de la serie de 7 días
-        const k = f.toISOString().slice(0,10);
-        const bucket = dias.find(x => x.key === k);
-        if (bucket) bucket.total -= t; // Descontar de ese día específico
+        // DESCONTAR de la serie de 7 días - acceso directo con Map
+        const bucket = diasMap.get(k);
+        if (bucket) bucket.total -= t;
         
-        // DESCONTAR CANTIDADES de productos en el contador
+        // Acumular notas por año para descontar después
+        ingresosAnoNotas.set(año, (ingresosAnoNotas.get(año) || 0) + t);
+        
+        // DESCONTAR CANTIDADES de productos
         for (const item of nota.items || []) {
           if (!item || !item.id) continue;
           const prev = contador.get(item.id) || { nombre: item.nombre || 'Sin nombre', cantidad: 0 };
-          prev.cantidad -= Number(item.cantidad || 0); // DESCONTAR cantidad devuelta
+          prev.cantidad -= Number(item.cantidad || 0);
           contador.set(item.id, prev);
         }
       }
 
+      // Preparar top productos
       const top = [...contador.entries()]
-      .map(([id, v]) => ({ 
-        id, 
-        ...v, 
-        cantidad: Math.max(0, v.cantidad) // Asegurar que no sea negativo
-      }))
-      .filter(item => item.cantidad > 0) // Solo productos con cantidad > 0
-      .sort((a, b) => b.cantidad - a.cantidad)
-      .slice(0, 7); // top 7 para el gráfico
-      
-      console.log('Top productos calculados:', top);
+        .map(([id, v]) => ({ 
+          id, 
+          ...v, 
+          cantidad: Math.max(0, v.cantidad)
+        }))
+        .filter(item => item.cantidad > 0)
+        .sort((a, b) => b.cantidad - a.cantidad)
+        .slice(0, 7);
 
-    const low = (productos || [])
-      .filter(p => Number(p.cantidad || 0) <= 5)
-      .sort((a, b) => Number(a.cantidad || 0) - Number(b.cantidad || 0));
+      // Preparar stock bajo
+      const low = (productos || [])
+        .filter(p => Number(p.cantidad || 0) <= 5)
+        .sort((a, b) => Number(a.cantidad || 0) - Number(b.cantidad || 0));
 
-    const serie7d = dias.map(d => ({ 
-      fecha: d.label, 
-      total: Math.max(0, d.total) // Asegurar que no sea negativo
-    }));
-    
-    console.log('Serie de 7 días generada:', serie7d);
-    console.log('Debug cálculos:', {
-      ventasProcesadas: (ventas || []).length,
-      notasProcesadas: (notasCredito || []).length,
-      totalHoy: th,
-      totalSemana: ts,
-      totalMes: tm,
-      diasConDatos: dias.filter(d => d.total > 0).length
-    });
+      // Preparar serie de 7 días
+      const serie7d = Array.from(diasMap.values())
+        .map(d => ({ 
+          fecha: d.label, 
+          total: Math.max(0, d.total)
+        }));
 
-    // Preparar datos de ingresos por año (descontando notas de crédito)
-    const ingresosPorAnoMap = new Map(ingresosAno);
-    
-    // Descontar notas de crédito por año
-    for (const nota of notasCredito || []) {
-      if (!nota || !nota.fecha) continue;
-      
-      const f = new Date(nota.fecha);
-      if (isNaN(f.getTime())) continue;
-      
-      const año = f.getFullYear();
-      const t = Number(nota.total || 0);
-      
-      const totalActual = ingresosPorAnoMap.get(año) || 0;
-      ingresosPorAnoMap.set(año, totalActual - t);
-    }
-    
-    const ingresosPorAno = [...ingresosPorAnoMap.entries()]
-      .map(([año, total]) => ({ año, total: Math.max(0, total) }))
-      .sort((a, b) => b.año - a.año);
-    
-    console.log('Ingresos por año calculados:', ingresosPorAno);
+      // Preparar ingresos por año (descontando notas de crédito)
+      const ingresosPorAno = [...ingresosAno.entries()]
+        .map(([año, total]) => {
+          const descuentoNotas = ingresosAnoNotas.get(año) || 0;
+          return { año, total: Math.max(0, total - descuentoNotas) };
+        })
+        .sort((a, b) => b.año - a.año);
 
-    // Preparar datos de ingresos por mes (últimos 12 meses)
-    const ingresosPorMes = [...ingresosMes.entries()]
-      .map(([key, total]) => {
-        const [año, mes] = key.split('-');
-        const fecha = new Date(parseInt(año), parseInt(mes) - 1);
-        return {
-          año: parseInt(año),
-          mes: parseInt(mes),
-          mesNombre: fecha.toLocaleDateString('es-AR', { month: 'short', year: 'numeric' }),
-          total
-        };
-      })
-      .sort((a, b) => b.año - a.año || b.mes - a.mes)
-      .slice(0, 12);
+      // Preparar datos de ingresos por mes (últimos 12 meses)
+      const ingresosPorMes = [...ingresosMes.entries()]
+        .map(([key, total]) => {
+          const [año, mes] = key.split('-');
+          const fecha = new Date(parseInt(año), parseInt(mes) - 1);
+          return {
+            año: parseInt(año),
+            mes: parseInt(mes),
+            mesNombre: fecha.toLocaleDateString('es-AR', { month: 'short', year: 'numeric' }),
+            total
+          };
+        })
+        .sort((a, b) => b.año - a.año || b.mes - a.mes)
+        .slice(0, 12);
 
-    const totalAnual = ingresosPorAno.reduce((acc, item) => acc + item.total, 0);
+      const totalAnual = ingresosPorAno.reduce((acc, item) => acc + item.total, 0);
 
     return { 
       totalHoy: th, 
@@ -264,16 +257,16 @@ export default function ReportesPage() {
   }, [ventas, productos, notasCredito]);
 
   return (
-    <Container fluid>
-      <Card className="p-3 shadow">
-        <div className="d-flex justify-content-between align-items-center mb-3">
-          <h1>Reportes</h1>
-          <div className="text-muted small">
+    <Container fluid className="px-2 px-md-3">
+      <Card className="p-2 p-md-3 shadow">
+        <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center mb-3 gap-2">
+          <h1 className="h3 h-md-2 mb-0">Reportes</h1>
+          <div className="text-muted small d-flex flex-column flex-md-row align-items-start align-items-md-center gap-2">
             {ultimaActualizacion && (
               <span>Última actualización: {ultimaActualizacion.toLocaleTimeString()}</span>
             )}
             <button 
-              className="btn btn-sm btn-outline-secondary ms-2" 
+              className="btn btn-sm btn-outline-secondary" 
               onClick={cargarDatos}
               disabled={cargando}
             >
@@ -286,74 +279,74 @@ export default function ReportesPage() {
           <>
             {/* KPI cards */}
             <div className="row g-3 mb-3">
-              <div className="col-md-2">
-                <Card className="p-3">
-                  <div className="text-muted">Ingresos Netos Hoy</div>
-                  <div style={{ fontSize: 18, fontWeight: 700 }}>
+              <div className="col-6 col-sm-4 col-md-2">
+                <Card className="p-2 p-md-3">
+                  <div className="text-muted small">Ingresos Netos Hoy</div>
+                  <div style={{ fontSize: '1rem', fontWeight: 700 }}>
                     ${totalHoy.toFixed(2)}
                   </div>
-                  <small className="text-muted">
-                    {totalNotasHoy > 0 && `-${totalNotasHoy.toFixed(2)} devoluciones`}
+                  <small className="text-muted" style={{ fontSize: '0.7rem' }}>
+                    {totalNotasHoy > 0 && `-${totalNotasHoy.toFixed(2)} dev.`}
                   </small>
                 </Card>
               </div>
-              <div className="col-md-2">
-                <Card className="p-3">
-                  <div className="text-muted">Ingresos Netos 7 días</div>
-                  <div style={{ fontSize: 18, fontWeight: 700 }}>
+              <div className="col-6 col-sm-4 col-md-2">
+                <Card className="p-2 p-md-3">
+                  <div className="text-muted small">Ingresos Netos 7 días</div>
+                  <div style={{ fontSize: '1rem', fontWeight: 700 }}>
                     ${totalSemana.toFixed(2)}
                   </div>
-                  <small className="text-muted">
-                    {totalNotasSemana > 0 && `-${totalNotasSemana.toFixed(2)} devoluciones`}
+                  <small className="text-muted" style={{ fontSize: '0.7rem' }}>
+                    {totalNotasSemana > 0 && `-${totalNotasSemana.toFixed(2)} dev.`}
                   </small>
                 </Card>
               </div>
-              <div className="col-md-2">
-                <Card className="p-3">
-                  <div className="text-muted">Ingresos Netos Mes</div>
-                  <div style={{ fontSize: 18, fontWeight: 700 }}>
+              <div className="col-6 col-sm-4 col-md-2">
+                <Card className="p-2 p-md-3">
+                  <div className="text-muted small">Ingresos Netos Mes</div>
+                  <div style={{ fontSize: '1rem', fontWeight: 700 }}>
                     ${totalMes.toFixed(2)}
                   </div>
-                  <small className="text-muted">
-                    {totalNotasMes > 0 && `-${totalNotasMes.toFixed(2)} devoluciones`}
+                  <small className="text-muted" style={{ fontSize: '0.7rem' }}>
+                    {totalNotasMes > 0 && `-${totalNotasMes.toFixed(2)} dev.`}
                   </small>
                 </Card>
               </div>
-              <div className="col-md-2">
-                <Card className="p-3 bg-danger text-white">
-                  <div className="text-white-50">Devoluciones Hoy</div>
-                  <div style={{ fontSize: 18, fontWeight: 700 }}>
+              <div className="col-6 col-sm-4 col-md-2">
+                <Card className="p-2 p-md-3 bg-danger text-white">
+                  <div className="text-white-50 small">Devoluciones Hoy</div>
+                  <div style={{ fontSize: '1rem', fontWeight: 700 }}>
                     ${totalNotasHoy.toFixed(2)}
                   </div>
                 </Card>
               </div>
-              <div className="col-md-2">
-                <Card className="p-3 bg-warning text-white">
-                  <div className="text-white-50">Devoluciones Mes</div>
-                  <div style={{ fontSize: 18, fontWeight: 700 }}>
+              <div className="col-6 col-sm-4 col-md-2">
+                <Card className="p-2 p-md-3 bg-warning text-white">
+                  <div className="text-white-50 small">Devoluciones Mes</div>
+                  <div style={{ fontSize: '1rem', fontWeight: 700 }}>
                     ${totalNotasMes.toFixed(2)}
                   </div>
                 </Card>
               </div>
-              <div className="col-md-2">
-                <Card className="p-3 bg-primary text-white">
-                  <div className="text-white-50">Total Histórico</div>
-                  <div style={{ fontSize: 18, fontWeight: 700 }}>
+              <div className="col-6 col-sm-4 col-md-2">
+                <Card className="p-2 p-md-3 bg-primary text-white">
+                  <div className="text-white-50 small">Total Histórico</div>
+                  <div style={{ fontSize: '1rem', fontWeight: 700 }}>
                     ${totalAnual.toFixed(2)}
                   </div>
-                  <small className="text-white-50">Todos los años</small>
+                  <small className="text-white-50" style={{ fontSize: '0.7rem' }}>Todos los años</small>
                 </Card>
               </div>
             </div>
 
             {/* Gráficos */}
             <div className="row g-3 mb-3">
-              <div className="col-lg-4">
-                <Card className="p-3">
-                  <h5 className="mb-3">Top Productos Vendidos</h5>
+              <div className="col-12 col-lg-4">
+                <Card className="p-2 p-md-3">
+                  <h5 className="mb-3 h6 h-md-5">Top Productos Vendidos</h5>
                   {topProductos.length > 0 ? (
                     <>
-                      <div style={{ width: '100%', height: 320 }}>
+                      <div style={{ width: '100%', height: 250, minHeight: 250 }}>
                         <ResponsiveContainer>
                           <BarChart data={topProductos.map(p => ({ 
                             nombre: p.nombre.length > 15 ? p.nombre.substring(0, 15) + '...' : p.nombre, 
@@ -401,12 +394,12 @@ export default function ReportesPage() {
                 </Card>
               </div>
 
-              <div className="col-lg-4">
-                <Card className="p-3">
-                  <h5 className="mb-3">Ingresos Netos últimos 7 días</h5>
+              <div className="col-12 col-lg-4">
+                <Card className="p-2 p-md-3">
+                  <h5 className="mb-3 h6 h-md-5">Ingresos Netos últimos 7 días</h5>
                   {serie7d.some(d => d.total > 0) ? (
                     <>
-                      <div style={{ width: '100%', height: 320 }}>
+                      <div style={{ width: '100%', height: 250, minHeight: 250 }}>
                         <ResponsiveContainer>
                           <LineChart data={serie7d}>
                             <CartesianGrid strokeDasharray="3 3" />
@@ -455,12 +448,12 @@ export default function ReportesPage() {
                 </Card>
               </div>
 
-              <div className="col-lg-4">
-                <Card className="p-3">
-                  <h5 className="mb-3">Ingresos Netos por Año</h5>
+              <div className="col-12 col-lg-4">
+                <Card className="p-2 p-md-3">
+                  <h5 className="mb-3 h6 h-md-5">Ingresos Netos por Año</h5>
                   {ingresosPorAno.length > 0 ? (
                     <>
-                      <div style={{ width: '100%', height: 320 }}>
+                      <div style={{ width: '100%', height: 250, minHeight: 250 }}>
                         <ResponsiveContainer>
                           <BarChart data={ingresosPorAno}>
                             <CartesianGrid strokeDasharray="3 3" />
@@ -506,9 +499,9 @@ export default function ReportesPage() {
 
             {/* Tablas de apoyo */}
             <div className="row g-3">
-              <div className="col-lg-2">
-                <Card className="p-3">
-                  <h5>Top Productos</h5>
+              <div className="col-12 col-sm-6 col-md-4 col-lg-2">
+                <Card className="p-2 p-md-3">
+                  <h5 className="h6 h-md-5">Top Productos</h5>
                   <div className="table-responsive">
                     <Table striped bordered hover size="sm">
                       <thead>
@@ -538,9 +531,9 @@ export default function ReportesPage() {
                   </div>
                 </Card>
               </div>
-              <div className="col-lg-2">
-                <Card className="p-3">
-                  <h5>Stock bajo (≤ 5)</h5>
+              <div className="col-12 col-sm-6 col-md-4 col-lg-2">
+                <Card className="p-2 p-md-3">
+                  <h5 className="h6 h-md-5">Stock bajo (≤ 5)</h5>
                   <div className="table-responsive">
                     <Table striped bordered hover size="sm">
                       <thead>
@@ -563,9 +556,9 @@ export default function ReportesPage() {
                   </div>
                 </Card>
               </div>
-              <div className="col-lg-2">
-                <Card className="p-3">
-                  <h5>Ingresos Cuenta Corriente</h5>
+              <div className="col-12 col-sm-6 col-md-4 col-lg-2">
+                <Card className="p-2 p-md-3">
+                  <h5 className="h6 h-md-5">Ingresos Cuenta Corriente</h5>
                   <div className="table-responsive">
                     <Table striped bordered hover size="sm">
                       <thead>
@@ -593,9 +586,9 @@ export default function ReportesPage() {
                   </div>
                 </Card>
               </div>
-              <div className="col-lg-3">
-                <Card className="p-3">
-                  <h5>Notas de Crédito Recientes</h5>
+              <div className="col-12 col-sm-6 col-md-6 col-lg-3">
+                <Card className="p-2 p-md-3">
+                  <h5 className="h6 h-md-5">Notas de Crédito Recientes</h5>
                   <div className="table-responsive">
                     <Table striped bordered hover size="sm">
                       <thead>
@@ -622,9 +615,9 @@ export default function ReportesPage() {
                   </div>
                 </Card>
               </div>
-              <div className="col-lg-3">
-                <Card className="p-3">
-                  <h5>Ingresos por año</h5>
+              <div className="col-12 col-sm-6 col-md-6 col-lg-3">
+                <Card className="p-2 p-md-3">
+                  <h5 className="h6 h-md-5">Ingresos por año</h5>
                   <div className="table-responsive">
                     <Table striped bordered hover size="sm">
                       <thead>
@@ -652,8 +645,8 @@ export default function ReportesPage() {
             {/* Tabla detallada de ingresos mensuales */}
             <div className="row g-3 mt-3">
               <div className="col-12">
-                <Card className="p-3">
-                  <h5>Ingresos mensuales (últimos 12 meses)</h5>
+                <Card className="p-2 p-md-3">
+                  <h5 className="h6 h-md-5">Ingresos mensuales (últimos 12 meses)</h5>
                   <div className="table-responsive">
                     <Table striped bordered hover>
                       <thead>

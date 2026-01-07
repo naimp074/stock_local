@@ -1,12 +1,67 @@
+import api, { verificarConexion } from '../lib/apiClient';
 import { getData, saveData, createItem, updateItemById, deleteItemById, generarId } from './localStorageService';
 import { obtenerYActualizarNumeroFactura } from './facturaGlobalService';
 import { crearVenta } from './ventasService';
 
 const STORAGE_KEY_CUENTAS = 'cuentas_corrientes';
 const STORAGE_KEY_MOVIMIENTOS = 'pagos_corrientes';
+const USE_BACKEND = true; // Cambiar a false para usar localStorage como fallback
+
+/**
+ * Normalizar cuenta del backend (convierte _id a id)
+ */
+function normalizarCuenta(cuenta) {
+  if (!cuenta) return null;
+  const { _id, ...rest } = cuenta;
+  return {
+    ...rest,
+    id: _id || cuenta.id,
+    created_at: cuenta.createdAt || cuenta.created_at
+  };
+}
+
+/**
+ * Normalizar array de cuentas
+ */
+function normalizarCuentas(cuentas) {
+  return cuentas.map(normalizarCuenta);
+}
+
+/**
+ * Normalizar movimiento del backend
+ */
+function normalizarMovimiento(movimiento) {
+  if (!movimiento) return null;
+  const { _id, ...rest } = movimiento;
+  return {
+    ...rest,
+    id: _id || movimiento.id,
+    fecha: movimiento.createdAt || movimiento.fecha
+  };
+}
+
+/**
+ * Normalizar array de movimientos
+ */
+function normalizarMovimientos(movimientos) {
+  return movimientos.map(normalizarMovimiento);
+}
 
 /** CUENTAS */
 export async function listarCuentas() {
+  try {
+    if (USE_BACKEND) {
+      const conectado = await verificarConexion();
+      if (conectado) {
+        const response = await api.get('/cuentas-corrientes');
+        return normalizarCuentas(response.data || []);
+      }
+    }
+  } catch (error) {
+    console.warn('Error al obtener cuentas del backend, usando localStorage:', error);
+  }
+
+  // Fallback a localStorage
   const cuentas = getData(STORAGE_KEY_CUENTAS);
   return cuentas.sort((a, b) => {
     const fechaA = new Date(a.created_at || 0);
@@ -16,6 +71,19 @@ export async function listarCuentas() {
 }
 
 export async function crearCuenta({ cliente }) {
+  try {
+    if (USE_BACKEND) {
+      const conectado = await verificarConexion();
+      if (conectado) {
+        const response = await api.post('/cuentas-corrientes', { cliente });
+        return normalizarCuenta(response.data);
+      }
+    }
+  } catch (error) {
+    console.warn('Error al crear cuenta en backend, usando localStorage:', error);
+  }
+
+  // Fallback a localStorage
   return createItem(STORAGE_KEY_CUENTAS, {
     cliente,
     created_at: new Date().toISOString()
@@ -24,6 +92,19 @@ export async function crearCuenta({ cliente }) {
 
 /** MOVIMIENTOS */
 export async function listarMovimientos(cuenta_id, limit = 100) {
+  try {
+    if (USE_BACKEND) {
+      const conectado = await verificarConexion();
+      if (conectado) {
+        const response = await api.get(`/cuentas-corrientes/${cuenta_id}/movimientos?limit=${limit}`);
+        return normalizarMovimientos(response.data || []);
+      }
+    }
+  } catch (error) {
+    console.warn('Error al obtener movimientos del backend, usando localStorage:', error);
+  }
+
+  // Fallback a localStorage
   const movimientos = getData(STORAGE_KEY_MOVIMIENTOS);
   return movimientos
     .filter(m => m.cuenta_id === cuenta_id)
@@ -43,6 +124,29 @@ export async function registrarMovimiento({ cuenta_id, tipo, monto, concepto, fa
     numeroFactura = await obtenerYActualizarNumeroFactura();
   }
 
+  try {
+    if (USE_BACKEND) {
+      const conectado = await verificarConexion();
+      if (conectado) {
+        const movimientoParaBackend = {
+          tipo,
+          monto: Number(monto || 0),
+          concepto: concepto || null,
+          descuento: descuento || 0,
+          items: items || null,
+          numeroFactura: numeroFactura
+        };
+
+        const response = await api.post(`/cuentas-corrientes/${cuenta_id}/movimientos`, movimientoParaBackend);
+        // El backend ya maneja el registro en ventas si es un pago
+        return normalizarMovimiento(response.data);
+      }
+    }
+  } catch (error) {
+    console.warn('Error al registrar movimiento en backend, usando localStorage:', error);
+  }
+
+  // Fallback a localStorage
   const montoReal = descuento 
     ? Number(monto) - (Number(monto) * Number(descuento)) / 100
     : Number(monto);
@@ -98,6 +202,20 @@ async function registrarIngresoCuentaCorriente({ monto, concepto, factura, cuent
 
 /** Saldos calculados por cliente */
 export async function obtenerSaldosPorCuenta() {
+  try {
+    if (USE_BACKEND) {
+      const conectado = await verificarConexion();
+      if (conectado) {
+        const response = await api.get('/cuentas-corrientes');
+        // El backend ya calcula los saldos
+        return normalizarCuentas(response.data || []);
+      }
+    }
+  } catch (error) {
+    console.warn('Error al obtener saldos del backend, usando localStorage:', error);
+  }
+
+  // Fallback a localStorage
   const cuentas = await listarCuentas();
   const movimientos = getData(STORAGE_KEY_MOVIMIENTOS);
 
@@ -151,16 +269,55 @@ export async function insertarPagoPrueba() {
 
 /** Actualizar nombre de cuenta corriente */
 export async function actualizarNombreCuenta(cuentaId, nuevoNombre) {
+  try {
+    if (USE_BACKEND) {
+      const conectado = await verificarConexion();
+      if (conectado) {
+        const response = await api.put(`/cuentas-corrientes/${cuentaId}`, { cliente: nuevoNombre });
+        return normalizarCuenta(response.data);
+      }
+    }
+  } catch (error) {
+    console.warn('Error al actualizar cuenta en backend, usando localStorage:', error);
+  }
+
+  // Fallback a localStorage
   return updateItemById(STORAGE_KEY_CUENTAS, cuentaId, { cliente: nuevoNombre });
 }
 
 /** Eliminar movimiento de cuenta corriente */
 export async function eliminarMovimiento(movimientoId) {
+  try {
+    if (USE_BACKEND) {
+      const conectado = await verificarConexion();
+      if (conectado) {
+        await api.delete(`/cuentas-corrientes/movimientos/${movimientoId}`);
+        return { success: true };
+      }
+    }
+  } catch (error) {
+    console.warn('Error al eliminar movimiento en backend, usando localStorage:', error);
+  }
+
+  // Fallback a localStorage
   return deleteItemById(STORAGE_KEY_MOVIMIENTOS, movimientoId);
 }
 
 /** Actualizar movimiento de cuenta corriente */
 export async function actualizarMovimiento(movimientoId, datos) {
+  try {
+    if (USE_BACKEND) {
+      const conectado = await verificarConexion();
+      if (conectado) {
+        const response = await api.put(`/cuentas-corrientes/movimientos/${movimientoId}`, datos);
+        return normalizarMovimiento(response.data);
+      }
+    }
+  } catch (error) {
+    console.warn('Error al actualizar movimiento en backend, usando localStorage:', error);
+  }
+
+  // Fallback a localStorage
   return updateItemById(STORAGE_KEY_MOVIMIENTOS, movimientoId, datos);
 }
 
@@ -178,7 +335,19 @@ export async function obtenerClientesPagados() {
 /** Obtener siguiente número de factura */
 export async function obtenerSiguienteNumeroFactura() {
   try {
-    // Obtener el último número de factura de ventas
+    if (USE_BACKEND) {
+      const conectado = await verificarConexion();
+      if (conectado) {
+        const response = await api.get('/ventas/siguiente-numero');
+        return response.data?.siguiente_numero || 1;
+      }
+    }
+  } catch (error) {
+    console.warn('Error obteniendo siguiente número de factura del backend:', error);
+  }
+
+  // Fallback a localStorage
+  try {
     const ventas = getData('ventas');
     let ultimoNumeroVentas = 0;
     if (ventas.length > 0) {
@@ -192,7 +361,6 @@ export async function obtenerSiguienteNumeroFactura() {
       }
     }
 
-    // Obtener el último número de factura de cuenta corriente
     const movimientos = getData(STORAGE_KEY_MOVIMIENTOS);
     let ultimoNumeroCC = 0;
     if (movimientos.length > 0) {
@@ -206,16 +374,12 @@ export async function obtenerSiguienteNumeroFactura() {
       }
     }
 
-    // También verificar localStorage como fallback
     const numeroLocalStorage = Number(localStorage.getItem('numeroFactura') || 0);
     
     const ultimoNumero = Math.max(ultimoNumeroVentas, ultimoNumeroCC, numeroLocalStorage);
-    const siguienteNumero = ultimoNumero + 1;
-    
-    return siguienteNumero;
+    return ultimoNumero + 1;
   } catch (error) {
     console.error('Error obteniendo siguiente número de factura:', error);
-    // Fallback con timestamp
     return Date.now();
   }
 }

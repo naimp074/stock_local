@@ -1,9 +1,11 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import api, { setToken, removeToken } from '../lib/apiClient';
 
 const AuthContext = createContext(undefined);
 
 const STORAGE_KEY_USUARIO = 'usuario_actual';
-const STORAGE_KEY_USUARIOS = 'usuarios_registrados';
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api';
+const USE_BACKEND_AUTH = true; // Cambiar a false para usar solo localStorage
 
 export function AuthProvider({ children }) {
   const [usuario, setUsuario] = useState(null);
@@ -12,51 +14,178 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     // Cargar usuario desde localStorage al iniciar
     const usuarioGuardado = localStorage.getItem(STORAGE_KEY_USUARIO);
-    if (usuarioGuardado) {
+    const token = localStorage.getItem('auth_token');
+    
+    if (usuarioGuardado && token) {
       try {
-        setUsuario(JSON.parse(usuarioGuardado));
+        const usuarioData = JSON.parse(usuarioGuardado);
+        setUsuario(usuarioData);
+        
+        // Verificar token con el backend si está disponible
+        if (USE_BACKEND_AUTH) {
+          verificarToken(token);
+        }
       } catch (e) {
         console.error('Error cargando usuario:', e);
+        removeToken();
+        localStorage.removeItem(STORAGE_KEY_USUARIO);
       }
     }
     setCargando(false);
   }, []);
 
-  async function login(email, password) {
-    // Obtener usuarios registrados
-    const usuarios = JSON.parse(localStorage.getItem(STORAGE_KEY_USUARIOS) || '[]');
-    
-    // Buscar usuario
-    const usuarioEncontrado = usuarios.find(u => u.email === email && u.password === password);
-    
-    if (!usuarioEncontrado) {
-      // Si no existe, crear uno nuevo (modo demo)
-      const nuevoUsuario = {
-        id: `user-${Date.now()}`,
-        email: email,
-        password: password
-      };
-      usuarios.push(nuevoUsuario);
-      localStorage.setItem(STORAGE_KEY_USUARIOS, JSON.stringify(usuarios));
+  async function verificarToken(token) {
+    try {
+      const response = await fetch(`${API_URL}/auth/me`, {
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
       
-      const usuarioParaGuardar = { id: nuevoUsuario.id, email: nuevoUsuario.email };
+      if (response.ok) {
+        const data = await response.json();
+        if (data.success && data.data) {
+          setUsuario({
+            id: data.data._id || data.data.id,
+            email: data.data.email,
+            nombre: data.data.nombre,
+            rol: data.data.rol
+          });
+        }
+      } else {
+        // Token inválido, limpiar
+        removeToken();
+        localStorage.removeItem(STORAGE_KEY_USUARIO);
+        setUsuario(null);
+      }
+    } catch (error) {
+      console.warn('Error verificando token, usando datos locales:', error);
+    }
+  }
+
+  async function login(email, password) {
+    try {
+      if (USE_BACKEND_AUTH) {
+        // Intentar login con el backend
+        try {
+          const response = await fetch(`${API_URL}/auth/login`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ email, password })
+          });
+
+          const data = await response.json();
+
+          if (response.ok && data.success) {
+            // Guardar token
+            setToken(data.token);
+            
+            // Guardar datos del usuario
+            const usuarioData = {
+              id: data.data.id || data.data._id,
+              email: data.data.email,
+              nombre: data.data.nombre,
+              rol: data.data.rol
+            };
+            
+            localStorage.setItem(STORAGE_KEY_USUARIO, JSON.stringify(usuarioData));
+            setUsuario(usuarioData);
+            return usuarioData;
+          } else {
+            // Si el login falla, mostrar error (NO crear usuario automáticamente)
+            throw new Error(data.message || 'Credenciales inválidas');
+          }
+        } catch (error) {
+          // Si hay error de conexión, verificar si es un error de red o de autenticación
+          if (error.message && !error.message.includes('Credenciales')) {
+            console.warn('Error conectando con backend:', error);
+            // Solo usar fallback si es un error de conexión, no de autenticación
+            if (error.message.includes('Failed to fetch') || error.message.includes('NetworkError')) {
+              // Fallback a modo local solo si el backend no está disponible
+              const usuarios = JSON.parse(localStorage.getItem('usuarios_registrados') || '[]');
+              const usuarioEncontrado = usuarios.find(u => u.email === email && u.password === password);
+              
+              if (!usuarioEncontrado) {
+                throw new Error('Credenciales inválidas. El backend no está disponible y no hay usuario local.');
+              }
+              
+              const usuarioParaGuardar = { id: usuarioEncontrado.id, email: usuarioEncontrado.email };
+              localStorage.setItem(STORAGE_KEY_USUARIO, JSON.stringify(usuarioParaGuardar));
+              setUsuario(usuarioParaGuardar);
+              return usuarioParaGuardar;
+            }
+          }
+          // Re-lanzar el error para que se muestre al usuario
+          throw error;
+        }
+      }
+      
+      // Modo local (fallback solo si USE_BACKEND_AUTH es false)
+      const usuarios = JSON.parse(localStorage.getItem('usuarios_registrados') || '[]');
+      const usuarioEncontrado = usuarios.find(u => u.email === email && u.password === password);
+      
+      if (!usuarioEncontrado) {
+        throw new Error('Credenciales inválidas');
+      }
+      
+      const usuarioParaGuardar = { id: usuarioEncontrado.id, email: usuarioEncontrado.email };
       localStorage.setItem(STORAGE_KEY_USUARIO, JSON.stringify(usuarioParaGuardar));
       setUsuario(usuarioParaGuardar);
       return usuarioParaGuardar;
+    } catch (error) {
+      throw error;
     }
-    
-    const usuarioParaGuardar = { id: usuarioEncontrado.id, email: usuarioEncontrado.email };
-    localStorage.setItem(STORAGE_KEY_USUARIO, JSON.stringify(usuarioParaGuardar));
-    setUsuario(usuarioParaGuardar);
-    return usuarioParaGuardar;
+  }
+
+  async function registrar(email, password, nombre = null) {
+    try {
+      if (USE_BACKEND_AUTH) {
+        const response = await fetch(`${API_URL}/auth/registro`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            email,
+            password,
+            nombre: nombre || email.split('@')[0]
+          })
+        });
+
+        const data = await response.json();
+
+        if (response.ok && data.success) {
+          setToken(data.token);
+          
+          const usuarioData = {
+            id: data.data.id || data.data._id,
+            email: data.data.email,
+            nombre: data.data.nombre,
+            rol: data.data.rol
+          };
+          
+          localStorage.setItem(STORAGE_KEY_USUARIO, JSON.stringify(usuarioData));
+          setUsuario(usuarioData);
+          return usuarioData;
+        } else {
+          throw new Error(data.message || 'Error al registrar usuario');
+        }
+      }
+    } catch (error) {
+      console.error('Error registrando usuario:', error);
+      throw error;
+    }
   }
 
   async function logout() {
+    removeToken();
     localStorage.removeItem(STORAGE_KEY_USUARIO);
     setUsuario(null);
   }
 
-  const value = { usuario, login, logout, cargando };
+  const value = { usuario, login, logout, cargando, registrar };
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

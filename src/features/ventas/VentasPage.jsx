@@ -6,6 +6,7 @@ import autoTable from 'jspdf-autotable';
 
 import { listarProductos } from '../../services/productosService';
 import { crearVenta, listarVentas } from '../../services/ventasService';
+import { agregarLogoPDF } from '../../utils/pdfHelpers';
 
 const VentasPage = () => {
   const [productos, setProductos] = useState([]);
@@ -16,6 +17,7 @@ const VentasPage = () => {
   const [carrito, setCarrito] = useState([]);
   const [cantidades, setCantidades] = useState({});
   const [cargando, setCargando] = useState(true);
+  const [procesandoVenta, setProcesandoVenta] = useState(false);
   const [paginaActual, setPaginaActual] = useState(1);
   const [productosPorPagina] = useState(10);
 
@@ -28,7 +30,8 @@ const VentasPage = () => {
     (async () => {
       try {
         setCargando(true);
-        const [prods, vts] = await Promise.all([listarProductos(), listarVentas(20)]);
+        // Reducir límite de ventas para mejor rendimiento
+        const [prods, vts] = await Promise.all([listarProductos(), listarVentas(10)]);
         setProductos(prods);
         setVentas(vts);
       } catch (e) {
@@ -113,11 +116,18 @@ const VentasPage = () => {
   }
 
   async function confirmarVenta() {
+    // Prevenir doble ejecución
+    if (procesandoVenta) {
+      return;
+    }
+
     try {
       if (!carrito.length) {
         Swal.fire('⚠️ Carrito vacío', 'Agrega productos antes de vender', 'warning');
         return;
       }
+
+      setProcesandoVenta(true);
 
       for (const it of carrito) {
         const prod = productos.find(p => p.id === it.id);
@@ -127,6 +137,7 @@ const VentasPage = () => {
         }
       }
 
+      // Crear venta local
       const venta = await crearVenta({ cliente, items: carrito, numeroFactura });
 
       // Actualizar stock
@@ -138,13 +149,13 @@ const VentasPage = () => {
         })
       );
 
-      // Guardar factura PDF
-      generarFacturaPDF({ cliente, items: carrito, total, numeroFactura, direccionCliente });
+      // Generar factura PDF
+      await generarFacturaPDF({ cliente, items: carrito, total, numeroFactura, direccionCliente });
 
       // Actualizar ventas con número de factura
       const nuevaVenta = {
         ...venta,
-        numeroFactura,
+        numeroFactura
       };
       setVentas(v => [nuevaVenta, ...v]);
 
@@ -158,66 +169,57 @@ const VentasPage = () => {
       setCliente('');
       setDireccionCliente('');
 
-      // Mostrar resumen de dinero ingresado
+      // Mostrar resumen
+      const htmlMensaje = `
+        <div class="text-center">
+          <p><strong>Factura Nº ${numeroFactura}</strong></p>
+          <p>Cliente: ${cliente || 'Consumidor Final'}</p>
+          <p class="h4 text-success">Dinero ingresado: $${total.toFixed(2)}</p>
+          <small class="text-muted mt-2 d-block">Los datos se actualizarán automáticamente en Reportes</small>
+        </div>
+      `;
+
       Swal.fire({
-        title: '✅ Venta realizada',
-        html: `
-          <div class="text-center">
-            <p><strong>Factura Nº ${numeroFactura}</strong></p>
-            <p>Cliente: ${cliente || 'Consumidor Final'}</p>
-            <p class="h4 text-success">Dinero ingresado: $${total.toFixed(2)}</p>
-            <small class="text-muted">Los datos se actualizarán automáticamente en Reportes</small>
-          </div>
-        `,
+        title: '<span style="color: #000000;">✅ Venta realizada</span>',
+        html: htmlMensaje,
         icon: 'success',
         confirmButtonText: 'Continuar'
       });
+
     } catch (e) {
       console.error(e);
       Swal.fire('❌ Error', e.message || 'No se pudo registrar la venta', 'error');
+    } finally {
+      setProcesandoVenta(false);
     }
   }
 
-  function generarFacturaPDF({ cliente, items, total, numeroFactura, direccionCliente = '' }) {
+  async function generarFacturaPDF({ cliente, items, total, numeroFactura, direccionCliente = '' }) {
     const doc = new jsPDF();
 
     const fecha = new Date();
 
-    // Agregar logo de la empresa
-    try {
-      const logoImg = new Image();
-      logoImg.src = '/logodeferrequinpng.png';
-      // Ajustar dimensiones para mantener proporciones (ancho: 80, alto: 30)
-      doc.addImage(logoImg, 'PNG', 14, 10, 80, 30);
-    } catch (error) {
-      console.log('No se pudo cargar el logo, usando texto alternativo');
-      // Fallback a texto si no se puede cargar la imagen
-      doc.setFontSize(20);
-      doc.setTextColor(255, 107, 53);
-      doc.text('FERREQUIN', 14, 20);
-      doc.setFontSize(14);
-      doc.setTextColor(0, 0, 0);
-      doc.text('Distribuciones', 14, 30);
-    }
+    // Agregar logo PLACAM
+    await agregarLogoPDF(doc, { x: 14, y: 5 });
 
     doc.setFontSize(16);
-    doc.text('REMITO', 14, 50);
+    doc.text('REMITO', 14, 30);
 
     doc.setFontSize(11);
-    doc.text('Cliente:', 14, 65);
-    doc.text(cliente || 'Consumidor Final', 40, 65);
+    doc.text('Cliente:', 14, 45);
+    doc.text(cliente || 'Consumidor Final', 40, 45);
 
     // Dirección del cliente si se proporciona
     if (direccionCliente) {
-      doc.text('Dirección:', 14, 71);
-      doc.text(direccionCliente, 40, 71);
+      doc.text('Dirección:', 14, 51);
+      doc.text(direccionCliente, 40, 51);
     }
 
-    doc.text('Remito Nº:', 140, 60);
-    doc.text(`${numeroFactura}`, 180, 60);
+    doc.text('Remito Nº:', 140, 40);
+    doc.text(`${numeroFactura}`, 180, 40);
 
-    doc.text('Fecha:', 140, 66);
-    doc.text(fecha.toLocaleDateString('es-AR'), 180, 66);
+    doc.text('Fecha:', 140, 46);
+    doc.text(fecha.toLocaleDateString('es-AR'), 180, 46);
 
     // Ordenar productos alfabéticamente
     const itemsOrdenados = [...(items || [])].sort((a, b) => a.nombre.localeCompare(b.nombre));
@@ -233,7 +235,7 @@ const VentasPage = () => {
     ]);
 
     autoTable(doc, {
-      startY: 85,
+      startY: 60,
       head: [['#', 'Descripción de artículo', 'Cantidad', 'Impuesto', 'Precio', 'Descuento', 'Total']],
       body: cuerpo,
       styles: { 
@@ -255,12 +257,12 @@ const VentasPage = () => {
   }
 
   // Función para generar factura de una venta existente
-  function generarFacturaVentaExistente(venta) {
+  async function generarFacturaVentaExistente(venta) {
     try {
       const numeroFactura = venta.numeroFactura || venta.id;
       const fechaVenta = new Date(venta.fecha);
       
-      generarFacturaPDF({
+      await generarFacturaPDF({
         cliente: venta.cliente,
         items: venta.items || [],
         total: venta.total,
@@ -276,13 +278,13 @@ const VentasPage = () => {
   }
 
   return (
-    <Container>
-      <Card className="p-3 shadow" style={{ background: '#23272b', color: '#fff', border: '1px solid #23272b' }}>
-        <h1>Ventas</h1>
+    <Container fluid className="px-2 px-md-3">
+      <Card className="p-2 p-md-3 shadow" style={{ background: '#23272b', color: '#fff', border: '1px solid #23272b' }}>
+        <h1 className="h3 h-md-2 mb-3">Ventas</h1>
 
         {/* Búsqueda y cliente */}
         <Form className="row g-3 mb-3" onSubmit={e => e.preventDefault()}>
-          <div className="col-md-4">
+          <div className="col-12 col-md-6 col-lg-3">
             <Form.Label>Buscar producto</Form.Label>
             <Form.Control
               placeholder="Nombre o proveedor"
@@ -290,7 +292,7 @@ const VentasPage = () => {
               onChange={e => setBusqueda(e.target.value)}
             />
           </div>
-          <div className="col-md-4">
+          <div className="col-12 col-md-6 col-lg-3">
             <Form.Label>Cliente (opcional)</Form.Label>
             <Form.Control
               placeholder="Nombre del cliente"
@@ -298,7 +300,7 @@ const VentasPage = () => {
               onChange={e => setCliente(e.target.value)}
             />
           </div>
-          <div className="col-md-4">
+          <div className="col-12 col-md-6 col-lg-3">
             <Form.Label>Dirección del cliente (opcional)</Form.Label>
             <Form.Control
               placeholder="Dirección del cliente"
@@ -461,8 +463,8 @@ const VentasPage = () => {
                 <th colSpan="3" className="text-end">Total</th>
                 <th className="text-end">${total.toFixed(2)}</th>
                 <th className="text-end">
-                  <Button variant="primary" onClick={confirmarVenta} disabled={!carrito.length}>
-                    Confirmar Venta y Generar Factura
+                  <Button variant="primary" onClick={confirmarVenta} disabled={!carrito.length || procesandoVenta} className="w-100 w-md-auto">
+                    {procesandoVenta ? '⏳ Procesando...' : 'Confirmar Venta y Generar Factura'}
                   </Button>
                 </th>
               </tr>
@@ -472,11 +474,11 @@ const VentasPage = () => {
 
         {/* Resumen de dinero ingresado */}
         <div className="row g-3 mb-4">
-          <div className="col-md-4">
-            <Card className="p-3 bg-success text-white">
+          <div className="col-12 col-sm-6 col-md-4">
+            <Card className="p-2 p-md-3 bg-success text-white">
               <div className="text-center">
-                <h6>Dinero Ingresado Hoy</h6>
-                <h4>${ventas
+                <h6 className="mb-2">Dinero Ingresado Hoy</h6>
+                <h4 className="h5 h-md-4">${ventas
                   .filter(v => {
                     const hoy = new Date();
                     const fechaVenta = new Date(v.fecha);
@@ -488,19 +490,19 @@ const VentasPage = () => {
               </div>
             </Card>
           </div>
-          <div className="col-md-4">
-            <Card className="p-3 bg-primary text-white">
+          <div className="col-12 col-sm-6 col-md-4">
+            <Card className="p-2 p-md-3 bg-primary text-white">
               <div className="text-center">
-                <h6>Total de Ventas</h6>
-                <h4>${ventas.reduce((acc, v) => acc + Number(v.total || 0), 0).toFixed(2)}</h4>
+                <h6 className="mb-2">Total de Ventas</h6>
+                <h4 className="h5 h-md-4">${ventas.reduce((acc, v) => acc + Number(v.total || 0), 0).toFixed(2)}</h4>
               </div>
             </Card>
           </div>
-          <div className="col-md-4">
-            <Card className="p-3 bg-info text-white">
+          <div className="col-12 col-sm-6 col-md-4">
+            <Card className="p-2 p-md-3 bg-info text-white">
               <div className="text-center">
-                <h6>Número de Ventas</h6>
-                <h4>{ventas.length}</h4>
+                <h6 className="mb-2">Número de Ventas</h6>
+                <h4 className="h5 h-md-4">{ventas.length}</h4>
               </div>
             </Card>
           </div>
