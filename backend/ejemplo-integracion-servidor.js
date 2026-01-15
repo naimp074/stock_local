@@ -1,8 +1,12 @@
 /**
- * EJEMPLO DE INTEGRACIÓN DE RUTAS DE ARCA EN EL SERVIDOR PRINCIPAL
+ * EJEMPLO DE INTEGRACIÓN DE RUTAS DE AFIP SDK EN EL SERVIDOR PRINCIPAL
  * 
- * Este archivo muestra cómo integrar las rutas de Arca en tu servidor Express.
+ * Este archivo muestra cómo integrar las rutas de AFIP SDK en tu servidor Express.
  * Copia el código relevante a tu archivo server.js o app.js principal.
+ * 
+ * Requisitos:
+ * - Certificados AFIP (cert.pem y key.pem) en la carpeta del backend
+ * - Variables de entorno configuradas (AFIP_CUIT, AFIP_CERT_PATH, AFIP_KEY_PATH)
  */
 
 const express = require('express');
@@ -20,7 +24,7 @@ app.use(express.json());
 // app.use('/api/ventas', ventasRoutes);
 // etc.
 
-// ⬇️ AGREGAR ESTA LÍNEA PARA INTEGRAR ARCA
+// ⬇️ AGREGAR ESTA LÍNEA PARA INTEGRAR AFIP SDK
 app.use('/api/arca', arcaRoutes);
 
 // Health check
@@ -36,5 +40,6 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`Servidor corriendo en puerto ${PORT}`);
 });
+
 
 

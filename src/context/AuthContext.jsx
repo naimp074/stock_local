@@ -21,7 +21,7 @@ export function AuthProvider({ children }) {
         const usuarioData = JSON.parse(usuarioGuardado);
         setUsuario(usuarioData);
         
-        // Verificar token con el backend si está disponible
+        // Verificar token con el backend si est? disponible
         if (USE_BACKEND_AUTH) {
           verificarToken(token);
         }
@@ -53,7 +53,7 @@ export function AuthProvider({ children }) {
           });
         }
       } else {
-        // Token inválido, limpiar
+        // Token inv?lido, limpiar
         removeToken();
         localStorage.removeItem(STORAGE_KEY_USUARIO);
         setUsuario(null);
@@ -68,6 +68,8 @@ export function AuthProvider({ children }) {
       if (USE_BACKEND_AUTH) {
         // Intentar login con el backend
         try {
+          console.log('Intentando conectar a:', `${API_URL}/auth/login`);
+          
           const response = await fetch(`${API_URL}/auth/login`, {
             method: 'POST',
             headers: {
@@ -76,7 +78,16 @@ export function AuthProvider({ children }) {
             body: JSON.stringify({ email, password })
           });
 
-          const data = await response.json();
+          // Verificar si la respuesta es JSON v?lido
+          let data;
+          const contentType = response.headers.get('content-type');
+          if (contentType && contentType.includes('application/json')) {
+            data = await response.json();
+          } else {
+            const text = await response.text();
+            console.error('Respuesta no JSON del backend:', text);
+            throw new Error(`Error del servidor: ${response.status} ${response.statusText}`);
+          }
 
           if (response.ok && data.success) {
             // Guardar token
@@ -94,21 +105,28 @@ export function AuthProvider({ children }) {
             setUsuario(usuarioData);
             return usuarioData;
           } else {
-            // Si el login falla, mostrar error (NO crear usuario automáticamente)
-            throw new Error(data.message || 'Credenciales inválidas');
+            // Si el login falla, mostrar error (NO crear usuario autom?ticamente)
+            throw new Error(data.message || 'Credenciales inv?lidas');
           }
         } catch (error) {
-          // Si hay error de conexión, verificar si es un error de red o de autenticación
+          console.error('Error en login:', error);
+          
+          // Si hay error de conexi?n, verificar si es un error de red o de autenticaci?n
           if (error.message && !error.message.includes('Credenciales')) {
-            console.warn('Error conectando con backend:', error);
-            // Solo usar fallback si es un error de conexión, no de autenticación
-            if (error.message.includes('Failed to fetch') || error.message.includes('NetworkError')) {
-              // Fallback a modo local solo si el backend no está disponible
+            // Solo usar fallback si es un error de conexi?n, no de autenticaci?n
+            if (error.message.includes('Failed to fetch') || 
+                error.message.includes('NetworkError') ||
+                error.message.includes('Network request failed') ||
+                error.name === 'TypeError') {
+              
+              console.warn('Backend no disponible, intentando fallback local');
+              
+              // Fallback a modo local solo si el backend no est? disponible
               const usuarios = JSON.parse(localStorage.getItem('usuarios_registrados') || '[]');
               const usuarioEncontrado = usuarios.find(u => u.email === email && u.password === password);
               
               if (!usuarioEncontrado) {
-                throw new Error('Credenciales inválidas. El backend no está disponible y no hay usuario local.');
+                throw new Error(`No se puede conectar al backend (${API_URL}). Verifica que est? funcionando y que CORS est? configurado correctamente.`);
               }
               
               const usuarioParaGuardar = { id: usuarioEncontrado.id, email: usuarioEncontrado.email };
@@ -127,7 +145,7 @@ export function AuthProvider({ children }) {
       const usuarioEncontrado = usuarios.find(u => u.email === email && u.password === password);
       
       if (!usuarioEncontrado) {
-        throw new Error('Credenciales inválidas');
+        throw new Error('Credenciales inv?lidas');
       }
       
       const usuarioParaGuardar = { id: usuarioEncontrado.id, email: usuarioEncontrado.email };
@@ -195,5 +213,5 @@ export function useAuth() {
   return ctx;
 }
 
-// Export default opcional (por si en algún lugar importan default)
+// Export default opcional (por si en alg?n lugar importan default)
 export default AuthProvider;

@@ -1,46 +1,156 @@
 /**
- * Controlador para integración con TusFacturasAPP API AFIP
+ * Controlador para integración con AFIP SDK
  * API de Facturación Electrónica Argentina
  * 
- * Documentación oficial: https://developers.tusfacturas.app
- * Endpoint: https://www.tusfacturas.app/app/api/v2/facturacion/nuevo
+ * Documentación oficial: https://afipsdk.com
+ * SDK: @afipsdk/afip.js
  */
 
-// URL base de la API de TusFacturasAPP
-const TUSFACTURAS_API_URL = process.env.TUSFACTURAS_API_URL || 'https://www.tusfacturas.app/app/api/v2';
-const TUSFACTURAS_API_KEY = process.env.TUSFACTURAS_API_KEY || process.env.ARCA_API_KEY;
-const TUSFACTURAS_API_TOKEN = process.env.TUSFACTURAS_API_TOKEN || process.env.ARCA_API_TOKEN;
-const TUSFACTURAS_USER_TOKEN = process.env.TUSFACTURAS_USER_TOKEN || process.env.ARCA_USER_TOKEN;
+const Afip = require('@afipsdk/afip.js');
+const fs = require('fs');
+const path = require('path');
+
+// Variables de entorno para AFIP SDK
+const AFIP_CUIT = process.env.AFIP_CUIT;
+const AFIP_CERT_PATH = process.env.AFIP_CERT_PATH || path.join(__dirname, 'cert.pem');
+const AFIP_KEY_PATH = process.env.AFIP_KEY_PATH || path.join(__dirname, 'key.pem');
+const AFIP_PRODUCTION = process.env.AFIP_PRODUCTION === 'true' || false; // false = homologación, true = producción
+
+// Instancia de AFIP (se inicializa cuando se necesita)
+let afipInstance = null;
 
 /**
- * Verificar si TusFacturasAPP está configurado
+ * Verificar si AFIP está configurado
  */
 function verificarConfiguracion() {
-  if (!TUSFACTURAS_API_KEY || !TUSFACTURAS_API_TOKEN || !TUSFACTURAS_USER_TOKEN) {
-    throw new Error('TusFacturasAPP no está configurado. Verifica las variables de entorno TUSFACTURAS_API_KEY, TUSFACTURAS_API_TOKEN y TUSFACTURAS_USER_TOKEN (o ARCA_* para compatibilidad)');
+  if (!AFIP_CUIT) {
+    throw new Error('AFIP_CUIT no está configurado. Verifica la variable de entorno AFIP_CUIT');
+  }
+  
+  // Verificar que existan los certificados si se especificaron rutas personalizadas
+  if (AFIP_CERT_PATH && !fs.existsSync(AFIP_CERT_PATH)) {
+    throw new Error(`Certificado AFIP no encontrado en: ${AFIP_CERT_PATH}`);
+  }
+  
+  if (AFIP_KEY_PATH && !fs.existsSync(AFIP_KEY_PATH)) {
+    throw new Error(`Clave privada AFIP no encontrada en: ${AFIP_KEY_PATH}`);
   }
 }
 
 /**
- * Crear headers para las peticiones a TusFacturasAPP API
+ * Obtener instancia de AFIP (singleton)
  */
-function getTusFacturasHeaders() {
-  verificarConfiguracion();
+function getAfipInstance() {
+  if (!afipInstance) {
+    verificarConfiguracion();
+    
+    // Configuración para AFIP SDK
+    const afipConfig = {
+      CUIT: parseInt(AFIP_CUIT.replace(/\D/g, '')),
+      production: AFIP_PRODUCTION,
+      cert: AFIP_CERT_PATH,
+      key: AFIP_KEY_PATH
+    };
+    
+    afipInstance = new Afip(afipConfig);
+  }
+  
+  return afipInstance;
+}
+
+/**
+ * Mapear tipo de comprobante del formato interno al formato AFIP
+ */
+function mapearTipoComprobante(tipoComprobante) {
+  const tipos = {
+    'FACTURA_A': 1,      // Factura A
+    'FACTURA_B': 6,      // Factura B
+    'FACTURA_C': 11,     // Factura C
+    'NOTA_CREDITO_A': 3,  // Nota de Crédito A
+    'NOTA_CREDITO_B': 8, // Nota de Crédito B
+    'NOTA_CREDITO_C': 13,// Nota de Crédito C
+    'NOTA_DEBITO_A': 2,  // Nota de Débito A
+    'NOTA_DEBITO_B': 7,  // Nota de Débito B
+    'NOTA_DEBITO_C': 12  // Nota de Débito C
+  };
+  
+  return tipos[tipoComprobante] || 6; // Por defecto Factura B
+}
+
+/**
+ * Mapear tipo de documento del formato interno al formato AFIP
+ */
+function mapearTipoDocumento(cuit, condicionIva) {
+  // Si es consumidor final o no tiene CUIT válido
+  if (!cuit || cuit === '20111111111' || condicionIva === 'CONSUMIDOR_FINAL') {
+    return 99; // Sin identificar / Consumidor Final
+  }
+  
+  // Si tiene CUIT, asumimos que es CUIT (tipo 80)
+  return 80; // CUIT
+}
+
+/**
+ * Calcular totales de la factura
+ */
+function calcularTotales(items) {
+  let impNeto = 0;
+  let impIVA = 0;
+  const ivas = [];
+  
+  items.forEach(item => {
+    const cantidad = Number(item.cantidad) || 1;
+    const precioUnitario = Number(item.precio_unitario || item.precio_venta || 0);
+    const alicuotaIva = Number(item.alicuota_iva || 21);
+    
+    const baseImp = cantidad * precioUnitario;
+    const importeIva = baseImp * (alicuotaIva / 100);
+    
+    impNeto += baseImp;
+    impIVA += importeIva;
+    
+    // Agregar al array de IVAs
+    const idIva = alicuotaIva === 21 ? 5 : alicuotaIva === 10.5 ? 4 : alicuotaIva === 0 ? 3 : 5;
+    ivas.push({
+      Id: idIva,
+      BaseImp: baseImp,
+      Importe: importeIva
+    });
+  });
+  
   return {
-    'Content-Type': 'application/json',
-    'X-API-KEY': TUSFACTURAS_API_KEY,
-    'X-API-TOKEN': TUSFACTURAS_API_TOKEN,
-    'X-USER-TOKEN': TUSFACTURAS_USER_TOKEN
+    impNeto: Math.round(impNeto * 100) / 100,
+    impIVA: Math.round(impIVA * 100) / 100,
+    impTotal: Math.round((impNeto + impIVA) * 100) / 100,
+    ivas: ivas
   };
 }
 
 /**
- * Crear un comprobante en Arca
+ * Obtener último número de comprobante autorizado
+ */
+async function obtenerUltimoNumeroComprobante(afip, puntoVenta, tipoComprobante) {
+  try {
+    const ultimoComprobante = await afip.ElectronicBilling.getLastVoucherAuthorized({
+      PtoVta: puntoVenta,
+      CbteTipo: tipoComprobante
+    });
+    
+    return ultimoComprobante.CbteNro || 0;
+  } catch (error) {
+    console.error('Error al obtener último comprobante:', error);
+    return 0; // Si falla, empezamos desde 1
+  }
+}
+
+/**
+ * Crear un comprobante usando AFIP SDK
  * POST /api/arca/comprobantes
  */
 async function crearComprobante(req, res) {
   try {
     verificarConfiguracion();
+    const afip = getAfipInstance();
 
     const {
       cliente,
@@ -75,83 +185,80 @@ async function crearComprobante(req, res) {
 
     // Validar formato de CUIT
     const cuitLimpio = (cuit || '20111111111').replace(/\D/g, '');
-    if (cuitLimpio.length !== 11) {
+    if (cuitLimpio.length !== 11 && cuitLimpio !== '20111111111') {
       return res.status(400).json({
         success: false,
         message: 'El CUIT debe tener 11 dígitos'
       });
     }
 
-    // Preparar datos para Arca según su API
-    const datosArca = {
-      cliente: cliente || 'Consumidor Final',
-      cuit: cuitLimpio,
-      direccion: direccion || '',
-      email: email || '',
-      telefono: telefono || '',
-      items: items.map(item => ({
-        descripcion: item.descripcion || item.nombre || 'Producto sin descripción',
-        cantidad: Number(item.cantidad) || 1,
-        precio_unitario: Number(item.precio_unitario || item.precio_venta || 0),
-        alicuota_iva: Number(item.alicuota_iva || 21),
-        unidad_medida: item.unidad_medida || 'UNIDAD'
-      })),
-      tipo_comprobante: tipoComprobante || 'FACTURA_B',
-      punto_venta: puntoVenta || 1,
-      fecha: fecha || new Date().toISOString().split('T')[0],
-      condicion_iva: condicionIva || 'CONSUMIDOR_FINAL'
+    // Preparar datos
+    const ptoVta = puntoVenta || 1;
+    const cbteTipo = mapearTipoComprobante(tipoComprobante || 'FACTURA_B');
+    const docTipo = mapearTipoDocumento(cuitLimpio, condicionIva || 'CONSUMIDOR_FINAL');
+    const docNro = cuitLimpio !== '20111111111' ? parseInt(cuitLimpio) : 0;
+    
+    // Calcular totales
+    const totales = calcularTotales(items);
+    
+    // Obtener último número de comprobante si no se especifica
+    let cbteDesde = numeroFactura;
+    if (!cbteDesde) {
+      const ultimoNumero = await obtenerUltimoNumeroComprobante(afip, ptoVta, cbteTipo);
+      cbteDesde = ultimoNumero + 1;
+    }
+    const cbteHasta = cbteDesde;
+    
+    // Formatear fecha (YYYYMMDD)
+    const fechaFormateada = fecha 
+      ? fecha.replace(/-/g, '')
+      : parseInt(new Date().toISOString().slice(0, 10).replace(/-/g, ''));
+
+    // Preparar datos para AFIP
+    const datosAfip = {
+      CantReg: 1, // Cantidad de comprobantes a registrar
+      PtoVta: ptoVta,
+      CbteTipo: cbteTipo,
+      Concepto: 1, // 1=Productos, 2=Servicios, 3=Productos y Servicios
+      DocTipo: docTipo,
+      DocNro: docNro,
+      CbteDesde: cbteDesde,
+      CbteHasta: cbteHasta,
+      CbteFch: fechaFormateada,
+      ImpTotal: totales.impTotal,
+      ImpTotConc: 0, // Importe total no gravado
+      ImpNeto: totales.impNeto,
+      ImpOpEx: 0, // Importe exento
+      ImpIVA: totales.impIVA,
+      ImpTrib: 0, // Importe de tributos
+      MonId: 'PES', // Moneda: Peso Argentino
+      MonCotiz: 1, // Cotización de la moneda
+      Iva: totales.ivas
     };
 
-    // Agregar campos opcionales si existen
-    if (fechaVencimiento) {
-      datosArca.fecha_vencimiento = fechaVencimiento;
-    }
-    if (observaciones) {
-      datosArca.observaciones = observaciones;
-    }
-    if (numeroFactura) {
-      datosArca.numero_factura = numeroFactura;
-    }
-
-    // Llamar a la API de TusFacturasAPP
-    const endpoint = `${TUSFACTURAS_API_URL}/facturacion/nuevo`;
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: getTusFacturasHeaders(),
-      body: JSON.stringify(datosArca)
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      console.error('Error de TusFacturasAPP:', data);
-      return res.status(response.status || 500).json({
-        success: false,
-        message: data.message || data.error || 'Error al crear comprobante en TusFacturasAPP',
-        detalles: data
-      });
-    }
+    // Crear comprobante en AFIP
+    const respuestaAfip = await afip.ElectronicBilling.createVoucher(datosAfip);
 
     // Retornar respuesta exitosa
     res.json({
       success: true,
       data: {
-        cae: data.cae,
-        numero_comprobante: data.numero_comprobante || data.numero,
-        punto_venta: data.punto_venta || puntoVenta || 1,
-        fecha_vencimiento_cae: data.fecha_vencimiento_cae || data.vencimiento_cae,
-        pdf_url: data.pdf_url || data.pdf,
-        qr_url: data.qr_url || data.qr,
-        comprobante: data
+        cae: respuestaAfip.CAE,
+        numero_comprobante: respuestaAfip.CbteDesde,
+        punto_venta: ptoVta,
+        fecha_vencimiento_cae: respuestaAfip.CaeFchVto,
+        cae_fch_vto: respuestaAfip.CaeFchVto,
+        comprobante: respuestaAfip
       }
     });
 
   } catch (error) {
-    console.error('Error al crear comprobante en TusFacturasAPP:', error);
+    console.error('Error al crear comprobante en AFIP:', error);
     res.status(500).json({
       success: false,
       message: error.message || 'Error interno al crear comprobante',
-      error: process.env.NODE_ENV === 'development' ? error.stack : undefined
+      error: process.env.NODE_ENV === 'development' ? error.stack : undefined,
+      detalles: error.response || error
     });
   }
 }
@@ -163,6 +270,7 @@ async function crearComprobante(req, res) {
 async function obtenerEstadoComprobante(req, res) {
   try {
     verificarConfiguracion();
+    const afip = getAfipInstance();
 
     const { puntoVenta, numeroComprobante, tipoComprobante } = req.params;
 
@@ -173,26 +281,18 @@ async function obtenerEstadoComprobante(req, res) {
       });
     }
 
-    // Llamar a la API de TusFacturasAPP
-    const endpoint = `${TUSFACTURAS_API_URL}/facturacion/consultar/${puntoVenta}/${numeroComprobante}/${tipoComprobante}`;
-    const response = await fetch(endpoint, {
-      method: 'GET',
-      headers: getTusFacturasHeaders()
+    const cbteTipo = mapearTipoComprobante(tipoComprobante);
+
+    // Consultar comprobante en AFIP
+    const comprobante = await afip.ElectronicBilling.getVoucherInfo({
+      PtoVta: parseInt(puntoVenta),
+      CbteTipo: cbteTipo,
+      CbteNro: parseInt(numeroComprobante)
     });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      return res.status(response.status || 500).json({
-        success: false,
-        message: data.message || data.error || 'Error al obtener estado del comprobante',
-        detalles: data
-      });
-    }
 
     res.json({
       success: true,
-      data: data
+      data: comprobante
     });
 
   } catch (error) {
@@ -200,28 +300,33 @@ async function obtenerEstadoComprobante(req, res) {
     res.status(500).json({
       success: false,
       message: error.message || 'Error interno al obtener estado del comprobante',
-      error: process.env.NODE_ENV === 'development' ? error.stack : undefined
+      error: process.env.NODE_ENV === 'development' ? error.stack : undefined,
+      detalles: error.response || error
     });
   }
 }
 
 /**
- * Verificar configuración de TusFacturasAPP
+ * Verificar configuración de AFIP
  * GET /api/arca/config
  */
 async function verificarConfig(req, res) {
   try {
-    const configurado = !!(TUSFACTURAS_API_KEY && TUSFACTURAS_API_TOKEN && TUSFACTURAS_USER_TOKEN);
+    const configurado = !!AFIP_CUIT;
+    const tieneCert = fs.existsSync(AFIP_CERT_PATH);
+    const tieneKey = fs.existsSync(AFIP_KEY_PATH);
 
     res.json({
       success: true,
       data: {
-        configurado,
-        tieneApiKey: !!TUSFACTURAS_API_KEY,
-        tieneApiToken: !!TUSFACTURAS_API_TOKEN,
-        tieneUserToken: !!TUSFACTURAS_USER_TOKEN,
-        apiUrl: TUSFACTURAS_API_URL,
-        endpoint: `${TUSFACTURAS_API_URL}/facturacion/nuevo`
+        configurado: configurado && tieneCert && tieneKey,
+        tieneCuit: !!AFIP_CUIT,
+        tieneCertificado: tieneCert,
+        tieneClavePrivada: tieneKey,
+        cuit: AFIP_CUIT ? AFIP_CUIT.replace(/\D/g, '') : null,
+        ambiente: AFIP_PRODUCTION ? 'PRODUCCIÓN' : 'HOMOLOGACIÓN',
+        certPath: AFIP_CERT_PATH,
+        keyPath: AFIP_KEY_PATH
       }
     });
   } catch (error) {
@@ -237,4 +342,3 @@ module.exports = {
   obtenerEstadoComprobante,
   verificarConfig
 };
-

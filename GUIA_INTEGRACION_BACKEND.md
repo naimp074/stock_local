@@ -246,3 +246,4 @@ El servicio `apiClient.js` convierte automáticamente `_id` a `id` para mantener
 
 
 
+

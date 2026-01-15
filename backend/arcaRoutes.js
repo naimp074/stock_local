@@ -1,10 +1,10 @@
 /**
- * Rutas para integración con Arca (TusFacturasAPP)
+ * Rutas para integración con AFIP SDK
  * 
  * Endpoints:
- * - POST /api/arca/comprobantes - Crear un comprobante
- * - GET /api/arca/comprobantes/:puntoVenta/:numeroComprobante/:tipoComprobante - Obtener estado
- * - GET /api/arca/config - Verificar configuración
+ * - POST /api/arca/comprobantes - Crear un comprobante electrónico usando AFIP SDK
+ * - GET /api/arca/comprobantes/:puntoVenta/:numeroComprobante/:tipoComprobante - Obtener estado de un comprobante
+ * - GET /api/arca/config - Verificar configuración de AFIP SDK
  */
 
 const express = require('express');
@@ -19,7 +19,7 @@ const arcaController = require('./arcaController');
 
 /**
  * POST /api/arca/comprobantes
- * Crear un comprobante electrónico en Arca
+ * Crear un comprobante electrónico usando AFIP SDK
  */
 router.post('/comprobantes', arcaController.crearComprobante);
 
@@ -31,10 +31,11 @@ router.get('/comprobantes/:puntoVenta/:numeroComprobante/:tipoComprobante', arca
 
 /**
  * GET /api/arca/config
- * Verificar si Arca está configurado
+ * Verificar si AFIP SDK está configurado (CUIT, certificados, ambiente)
  */
 router.get('/config', arcaController.verificarConfig);
 
 module.exports = router;
+
 
 
